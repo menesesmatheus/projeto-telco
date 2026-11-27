@@ -1,0 +1,6 @@
+CREATE DATABASE Projeto_Telco;
+GO
+USE Projeto_Telco;
+GO
+CREATE SCHEMA stg;
+GO

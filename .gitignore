@@ -1,0 +1,44 @@
+# ============================================================
+# .gitignore - Projeto_Telco_DW
+# ============================================================
+
+# --- 1. Ambiente virtual: recriado com `pip install -r requirements.txt`
+.venv/
+venv/
+env/
+
+# --- 2. Caches e artefatos do Python: gerados automaticamente
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+
+# --- 3. Jupyter: checkpoints automáticos do notebook
+.ipynb_checkpoints/
+
+# --- 4. Segredos e configuração local (servidor, driver). Nunca versionar.
+#     O .env.example (sem valores reais) É versionado.
+.env
+.env.*
+!.env.example
+
+# --- 5. Dados brutos: licença "Data files © Original Authors" (sem redistribuição).
+#     Ignora o CONTEÚDO e mantém a pasta via .gitkeep.
+#     Atenção: usar "pasta/*" e não "pasta/", senão a exceção (!) não funciona.
+data/raw/*
+!data/raw/.gitkeep
+
+# --- 6. Dados processados: derivados do dataset original, gerados pelo pipeline
+data/processed/*
+!data/processed/.gitkeep
+
+# --- 7. Logs de execução: gerados pelo pipeline (Fase 9)
+logs/*
+!logs/.gitkeep
+
+# --- 8. Configuração do editor e arquivos do sistema
+.vscode/
+.idea/
+Thumbs.db
+.DS_Store
+desktop.ini
