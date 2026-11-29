@@ -1,7 +1,7 @@
 # Registro de decisões: Customer Analytics Data Warehouse (Telco)
 
 Formato de cada entrada: **decisão**, **alternativas consideradas**, **motivo**.
-Última atualização: 28/11/2026.
+Última atualização: 29/11/2026.
 
 ---
 
@@ -141,7 +141,7 @@ Dataset: 7.043 linhas × 21 colunas. Detalhes e evidências em `docs/regras_qual
 ### 4.5 Trava de reexecução (idempotência)
 - **Alternativas:** `TRUNCATE` a cada carga (perde histórico); só filtrar por lote no DW (não impede duplicação silenciosa).
 - **Decisão:** trava por arquivo, mais o DW lendo apenas o último lote com `SUCESSO`.
-- **Como funciona:** `arquivo_ja_carregado` consulta `controle_lote`; se há lote `SUCESSO` para o arquivo, levanta `ValueError` **antes** de abrir o lote.
+- **Como funciona:** `arquivo_ja_carregado` consulta `controle_lote`; se há lote `SUCESSO` para o arquivo, levanta `ArquivoJaCarregado` (exceção própria, ver 7.6) **antes** de abrir o lote.
 - **Por que fora do `try` que marca `FALHA`:** uma carga recusada nunca começou; recusar é uma decisão, não uma falha.
 - **Limitação:** compara pelo nome do arquivo. Mesmo nome com conteúdo novo passaria. Melhoria futura: hash (SHA-256).
 
@@ -155,7 +155,7 @@ Dataset: 7.043 linhas × 21 colunas. Detalhes e evidências em `docs/regras_qual
 
 ## 5. Qualidade dos dados (Fase 5)
 
-- As regras R01 a R18, com evidência, local de execução e tratamento, estão em `docs/regras_qualidade.md`.
+- As regras R01 a R21, com evidência, local de execução e tratamento, estão em `docs/regras_qualidade.md`.
 - Domínios de texto validados (nenhum valor estranho); `tenure` de 0 a 72; `MonthlyCharges` de 18,25 a 118,75; `SeniorCitizen` só 0/1.
 
 ---
@@ -231,6 +231,34 @@ Desenho completo em `docs/modelo_dimensional.md`.
 - Fato: 7.043 linhas; 1.869 cancelados; receita total 456.116,60; receita dos cancelados 139.130,85; 11 `total_cobrado` nulos; taxa por clientes 26,54%; taxa por receita 30,50%. Todos iguais ao gabarito do Pandas.
 - Dimensões: 3, 8, 4, 322 e 7.043 linhas, estáveis em duas execuções; reconciliação por `LEFT JOIN` igual a 0 em todas; granularidade da fato sem repetições.
 
+### 7.5 Procedure `dw.sp_carregar_dw`: carga atômica
+- **Decisão:** uma procedure com as seis cargas (cinco dimensões e a fato) dentro de uma transação, com `BEGIN TRY` / `BEGIN CATCH`, `ROLLBACK` e `THROW;`.
+- **Alternativa:** uma procedure por tabela mais uma coordenadora. **Motivo da escolha:** uma transação precisa envolver todas as cargas, e a ordem fica garantida em um lugar. O custo (não reexecutar uma tabela isolada) é pequeno, porque cada bloco tem `NOT EXISTS`.
+- **`SET XACT_ABORT ON`:** o SQL Server marca a transação como perdida ao primeiro erro de execução.
+- **`THROW;` sem argumentos:** repropaga o erro original. Sem ele, a procedure terminaria "com sucesso" depois do `ROLLBACK` e o Python não saberia da falha.
+- **Checagem de lote fora do `TRY`:** se não há lote `SUCESSO`, nenhuma transação foi aberta, e não há nada a desfazer.
+- **Resumo:** a procedure devolve uma linha com o lote e as linhas inseridas por tabela (`@@ROWCOUNT`), que o Python usa no log.
+- **Lacunas no `IDENTITY`:** o `ROLLBACK` desfaz as linhas, mas não devolve os números das chaves substitutas. Depois de uma falha, a numeração continua de um valor mais alto. É esperado e inofensivo, porque a chave não tem significado de negócio.
+- **Testes:** (1) com o DW limpo, a primeira execução insere 3, 8, 4, 322, 7.043 e 7.043 linhas e a segunda insere 0 em tudo; (2) com uma restrição impossível adicionada à fato, a carga falha depois de as dimensões entrarem e as cinco tabelas voltam a 0 linhas.
+
+### 7.6 Orquestração em Python (`src/orchestration/executar_pipeline.py`)
+- **Fluxo:** `carregar_staging` → `carregar_dw` (`EXEC dw.sp_carregar_dw`) → `reconciliar`. Cada etapa é uma função em módulo próprio; o orquestrador decide a ordem e o que fazer em falha, o que permite testar por partes.
+- **Duas transações na chamada:** o driver abre uma transação e a procedure abre outra (`@@TRANCOUNT` chega a 2). O `COMMIT` interno só decrementa o contador; quem confirma é o `with engine.begin()` ao sair, e o `ROLLBACK` do `CATCH` desfaz tudo de uma vez.
+- **Arquivo já carregado (opção B):** é um aviso e não uma falha; o pipeline segue para o DW.
+  - **Alternativas:** (A) parar com erro; (C) parâmetro `--forcar`.
+  - **Motivo:** o DW é idempotente (`NOT EXISTS` e a chave da fato fazem a segunda execução inserir 0 linhas), então o pipeline pode rodar em horário fixo, com ou sem arquivo novo.
+  - **Custo:** sem arquivo novo, o pipeline "passa" sem fazer nada de novo; por isso o aviso é impresso e, na Fase 9, vai para o log.
+- **Exceção própria `ArquivoJaCarregado`:** capturar `ValueError` seria largo demais, porque esse erro surge por outros motivos e um defeito real seria tratado como "já carregado".
+- **Códigos de saída (contrato com a automação):** `0` tudo certo; `1` erro de execução (conexão, leitura, procedure); `2` o pipeline rodou, mas o DW não bate com o gabarito. Nenhuma falha é engolida: a mensagem vai para o erro padrão e o código é diferente de zero.
+- **Cenários testados:** (1) estado atual: aviso de arquivo já carregado, procedure com tudo 0, reconciliação `OK`, código 0; (2) DW limpo: repovoado e reconciliado, código 0; (3) `DB_NAME` inexistente no `.env`: mensagem de erro e código 1.
+
+### 7.7 Reconciliação automática (`src/validation/reconciliacao.py`)
+- **Gabarito independente:** as métricas do Pandas (CSV bruto, por `ler_csv_bruto` e `preparar_telco`) são comparadas com as do DW (SQL). Comparar com a Staging seria mais fraco: Staging e DW passam pelo mesmo SQL e herdariam o mesmo erro de regra.
+- **Métricas:** linhas (7.043), cancelados (1.869), receita total (456.116,60), receita dos cancelados (139.130,85) e `total_cobrado` nulos (11). Todas `OK`.
+- **`round(float(...), 2)`:** o SQL devolve `Decimal` (exato) e o Pandas devolve `float` (binário). Somar milhares de floats acumula ruído de arredondamento, e um `==` direto falharia mesmo com os dois lados certos. Compara-se até os centavos.
+- **Divergência é falha:** qualquer métrica `DIVERGENTE` encerra o pipeline com código 2.
+- **Escopo do DW:** a consulta olha só o último lote com `SUCESSO`, para a reconciliação não somar lotes antigos quando existirem.
+
 ---
 
 ## 8. Definições de negócio e primeiros resultados
@@ -266,11 +294,10 @@ Os dados mostram quem cancelou e as características desses clientes, mas não q
 
 ## 9. Pendências
 
-- [ ] Procedure `dw.sp_carregar_dw` com transação (`TRY/CATCH`, `ROLLBACK`) e teste de falha.
-- [ ] Script Python que executa Staging → DW em sequência (Fase 9) e registra log.
+- [ ] Fase 8: SCD Tipo 1 e Tipo 2 em `dim_cliente`, `dim_data` e snapshots simulados (identificados como simulação).
+- [ ] Fase 9: log em arquivo (`logs/`), registro de cada execução em tabela de controle, agendamento no Windows Task Scheduler e parâmetro `--forcar` (opção C).
+- [ ] Implementar a validação de domínio (R04) em `src/validation/` para rodar antes da carga.
 - [ ] Confirmar o padrão "No internet service" nas 6 colunas de internet (R08).
 - [ ] Revisar a quarta checagem de `validar_preparo` (comparar linha a linha, regra R02).
-- [ ] Atualizar o desenho do modelo com os nomes finais (feito em `modelo_dimensional.md`).
 - [ ] Criar `docs/pandas_receitas.md`.
 - [ ] Escrever o README.
-- [ ] Fase 8: SCD1/SCD2, `dim_data` e snapshots simulados.

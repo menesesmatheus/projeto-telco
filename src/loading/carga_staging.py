@@ -4,6 +4,8 @@ from sqlalchemy import text
 from src.extraction.leitura import CAMINHO_CSV
 from src.loading.conexao import criar_engine
 
+class ArquivoJaCarregado(Exception):
+    """Lançada quando o arquivo já tem um lote com status SUCESSO."""
 
 def abrir_lote(conn, arquivo: str) -> int:
     resultado = conn.execute(
@@ -47,7 +49,7 @@ def carregar_staging(caminho=CAMINHO_CSV) -> int:
             
     with engine.begin() as conn:
         if arquivo_ja_carregado(conn, arquivo):
-            raise ValueError(f"Arquivo {arquivo} já carregado")
+            raise ArquivoJaCarregado(f"Arquivo {arquivo} já carregado")
         id_lote = abrir_lote(conn, arquivo)
 
     try:

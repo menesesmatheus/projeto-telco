@@ -1,6 +1,6 @@
 # Regras de qualidade dos dados
 
-Dataset: Telco Customer Churn (7.043 linhas, 21 colunas). Última atualização: 28/11/2026.
+Dataset: Telco Customer Churn (7.043 linhas, 21 colunas). Última atualização: 29/11/2026.
 
 Princípio: **a Staging preserva o dado como chegou; as regras abaixo são aplicadas na passagem Staging → DW** (ELT). Nenhum registro é descartado sem regra definida.
 
@@ -31,7 +31,7 @@ Princípio: **a Staging preserva o dado como chegou; as regras abaixo são aplic
 |---|---|---|---|---|
 | R10 | A Staging espelha a origem: tudo `VARCHAR(50)`, sem conversão | 7.043 linhas carregadas; 11 espaços preservados (`TotalCharges = ' '`) | Python (leitura com `dtype=str`, `keep_default_na=False`) | Conversão de tipos fica para o DW |
 | R11 | Toda linha da Staging tem lote, data e arquivo de origem | `id_lote NOT NULL`, `data_carga` com `DEFAULT SYSDATETIME()`, `arquivo_origem` | SQL (estrutura) + Python (preenche lote e arquivo) | Reprocessar = descartar o lote (`DESCARTADO`) |
-| R12 | Um arquivo com lote `SUCESSO` não é recarregado | Segunda execução recusada com `ValueError`; `controle_lote` manteve só o lote 1 | Python (trava antes de abrir o lote) | **Limitação:** compara pelo nome do arquivo; mesmo nome com conteúdo novo passaria. Melhoria futura: hash (SHA-256) |
+| R12 | Um arquivo com lote `SUCESSO` não é recarregado | Segunda execução recusada com `ArquivoJaCarregado` (exceção própria); `controle_lote` manteve só o lote 1; o orquestrador trata como aviso e segue para o DW | Python (trava antes de abrir o lote) | **Limitação:** compara pelo nome do arquivo; mesmo nome com conteúdo novo passaria. Melhoria futura: hash (SHA-256) |
 | R13 | Reconciliação origem × Staging | CSV: 7.043 linhas, 1.869 Yes; Staging: 7.043 linhas, 1.869 Yes | SQL | Repetida em Staging × DW (R17) |
 
 ## 4. Regras do Data Warehouse
@@ -43,6 +43,9 @@ Princípio: **a Staging preserva o dado como chegou; as regras abaixo são aplic
 | R16 | A fato tem uma linha por cliente e por lote | `PRIMARY KEY (sk_cliente, id_lote_origem)`; consulta de repetições sem resultados | SQL | A carga usa `LEFT JOIN` (falha alto se faltar chave) e `NOT EXISTS` (reexecutável) |
 | R17 | Reconciliação Staging × DW | Fato: 7.043 linhas; 1.869 cancelados; receita total 456.116,60; receita dos cancelados 139.130,85; 11 `total_cobrado` nulos; taxa por clientes 26,54%; taxa por receita 30,50%. Todos iguais ao gabarito do Pandas. `LEFT JOIN` de cada dimensão com a Staging: 0 sem par | SQL | Refeita a cada carga |
 | R18 | Ordem de carga e limpeza respeita as `FOREIGN KEY` | Fato referencia as 5 dimensões | SQL / orquestração | Carga: dimensões, depois fato. Limpeza: fato, depois dimensões, com `DELETE` (o `TRUNCATE` é recusado em tabela referenciada) |
+| R19 | A carga do DW é atômica: ou entram as seis tabelas, ou nenhuma | Falha forçada na fato (restrição impossível): as cinco tabelas voltaram a 0 linhas. Segunda execução da procedure: 0 linhas em todas | SQL (`dw.sp_carregar_dw`, `TRY/CATCH`, `ROLLBACK`, `THROW;`) | A numeração do `IDENTITY` não retrocede após `ROLLBACK`; lacunas nas chaves são esperadas e inofensivas |
+| R20 | O DW reproduz o gabarito independente do Pandas | Linhas 7.043; cancelados 1.869; receita total 456.116,60; receita dos cancelados 139.130,85; `total_cobrado` nulos 11. Todas `OK` | Python (`reconciliar`) | Comparação com `round(float(...), 2)` (SQL devolve `Decimal`, Pandas devolve `float`). Divergência encerra o pipeline com código 2 |
+| R21 | Falhas não são engolidas e o pipeline informa o resultado à automação | Códigos de saída: 0 sucesso, 1 erro de execução, 2 divergência. Teste com `DB_NAME` inexistente: mensagem de erro e código 1 | Python (`executar_pipeline`) | `ArquivoJaCarregado` é aviso (o DW é idempotente); qualquer outra exceção é falha |
 
 ## 5. Armadilhas do `NULL` (camada DW)
 
