@@ -45,14 +45,3 @@ CREATE TABLE dw.dim_servico (
 );
 GO
 
-CREATE TABLE dw.dim_cliente (
-    sk_cliente    INT IDENTITY(1,1) PRIMARY KEY,
-    customer_id   VARCHAR(20) NOT NULL,
-    genero        VARCHAR(10) NOT NULL,
-    idoso         TINYINT     NOT NULL,
-    parceiro      VARCHAR(3)  NOT NULL,
-    dependentes   VARCHAR(3)  NOT NULL,
-    CONSTRAINT uq_dim_cliente_customer_id UNIQUE (customer_id),
-    CONSTRAINT ck_dim_cliente_idoso CHECK (idoso IN (0, 1))
-);
-GO

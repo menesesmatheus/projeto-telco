@@ -155,7 +155,7 @@ Dataset: 7.043 linhas × 21 colunas. Detalhes e evidências em `docs/regras_qual
 
 ## 5. Qualidade dos dados (Fase 5)
 
-- As regras R01 a R21, com evidência, local de execução e tratamento, estão em `docs/regras_qualidade.md`.
+- As regras R01 a R27, com evidência, local de execução e tratamento, estão em `docs/regras_qualidade.md`.
 - Domínios de texto validados (nenhum valor estranho); `tenure` de 0 a 72; `MonthlyCharges` de 18,25 a 118,75; `SeniorCitizen` só 0/1.
 
 ---
@@ -180,7 +180,7 @@ Desenho completo em `docs/modelo_dimensional.md`.
 ### 6.3 Dimensões
 | Dimensão | Linhas | Identificação (`UNIQUE`) |
 |---|---|---|
-| `dim_cliente` | 7.043 | `customer_id` |
+| `dim_cliente` | 7.043 versões iniciais (cresce com o histórico, ver seção 9) | `(customer_id, data_inicio)` e uma única versão atual por cliente |
 | `dim_contrato` | 3 | `contrato` |
 | `dim_pagamento` | 8 | `(fatura_digital, forma_pagamento)` |
 | `dim_servico` | 322 | as 9 colunas de serviço |
@@ -195,15 +195,15 @@ Desenho completo em `docs/modelo_dimensional.md`.
 - **Colunas `meses_min`, `meses_max` e `ordem`:** permitem à fato achar a faixa por intervalo e ao Power BI ordenar sem depender do texto do rótulo.
 - **Validação:** cobertura de 0 a 72 sem buraco nem sobreposição, por consulta.
 
-### 6.5 Sem `dim_data` por enquanto
-- O CSV não tem nenhuma data. Criar a dimensão agora seria inventar informação.
-- Ela entra na Fase 8, com snapshots simulados identificados como simulação.
+### 6.5 Sem `dim_data` até a Fase 8
+- O CSV não tem nenhuma data. Criar a dimensão antes de haver snapshots seria inventar informação.
+- Ela foi criada na Fase 8, quando os snapshots (reais e simulados) passaram a ter data de referência (ver 9.6).
 
 ### 6.6 Representação de atributos
 - **`SeniorCitizen` como 0/1** (`TINYINT` com `CHECK`): compacto; `SUM` conta idosos e a média é a proporção. O rótulo legível é resolvido no Power BI.
 - **Categorias "No ..." preservadas em `dim_servico`:** diferenciam "recusou" de "não tinha como contratar" (R08). Para contar recusas, filtrar `= 'No'`, nunca `<> 'Yes'`.
 
-### 6.7 Mudança prevista para a Fase 8
+### 6.7 Mudança prevista para a Fase 8 (realizada: ver seção 9)
 - A `UNIQUE (customer_id)` está certa com uma foto só. O SCD2 guarda várias versões do mesmo cliente; a restrição será trocada por um índice único filtrado (uma versão atual por cliente), com colunas de vigência (`data_inicio`, `data_fim`, indicador de versão atual).
 - A chave primária da fato passará a incluir a chave da data quando `dim_data` existir.
 
@@ -232,6 +232,7 @@ Desenho completo em `docs/modelo_dimensional.md`.
 - Dimensões: 3, 8, 4, 322 e 7.043 linhas, estáveis em duas execuções; reconciliação por `LEFT JOIN` igual a 0 em todas; granularidade da fato sem repetições.
 
 ### 7.5 Procedure `dw.sp_carregar_dw`: carga atômica
+> Versão da Fase 7. Na Fase 8 a procedure passou a receber `@id_lote` e a tratar histórico (seção 9.8). Os princípios abaixo (transação única, `THROW;`, lacunas de `IDENTITY`) continuam valendo.
 - **Decisão:** uma procedure com as seis cargas (cinco dimensões e a fato) dentro de uma transação, com `BEGIN TRY` / `BEGIN CATCH`, `ROLLBACK` e `THROW;`.
 - **Alternativa:** uma procedure por tabela mais uma coordenadora. **Motivo da escolha:** uma transação precisa envolver todas as cargas, e a ordem fica garantida em um lugar. O custo (não reexecutar uma tabela isolada) é pequeno, porque cada bloco tem `NOT EXISTS`.
 - **`SET XACT_ABORT ON`:** o SQL Server marca a transação como perdida ao primeiro erro de execução.
@@ -292,10 +293,75 @@ Os dados mostram quem cancelou e as características desses clientes, mas não q
 
 ---
 
-## 9. Pendências
+## 9. Histórico e cargas incrementais (Fase 8)
 
-- [ ] Fase 8: SCD Tipo 1 e Tipo 2 em `dim_cliente`, `dim_data` e snapshots simulados (identificados como simulação).
-- [ ] Fase 9: log em arquivo (`logs/`), registro de cada execução em tabela de controle, agendamento no Windows Task Scheduler e parâmetro `--forcar` (opção C).
+### 9.1 Full Load e Incremental Load
+- **Full Load:** a primeira carga bem-sucedida do DW (o lote real, 7.043 clientes). Registrada em `dw.controle_carga` com `tipo_carga = 'FULL'`.
+- **Incremental Load:** as cargas seguintes. A Staging recebe um snapshot completo (o extrato da fonte é sempre inteiro), mas o DW só aplica o que mudou: dimensões inserem combinações novas, `dim_cliente` detecta clientes novos e alterados, e a fato ganha uma linha por cliente por snapshot.
+- **Regra do tipo:** `FULL` se ainda não existe carga com sucesso; `INCREMENTAL` caso contrário.
+
+### 9.2 Snapshots simulados, identificados como simulação
+- **Por quê:** o dataset é uma foto única. Sem outros momentos, não há como demonstrar SCD nem carga incremental.
+- **Como:** `src/simulation/gerar_snapshots.py` gera dois snapshots (28/02/2026 e 31/03/2026) a partir do dataset, com mudanças controladas e semente fixa (reprodutível). Mudanças: novos cancelamentos, +1 mês de permanência, mudança de idoso/parceiro/dependentes (SCD2), correção de gênero (SCD1), migração de contrato mensal para anual e clientes novos.
+- **Identificação (três camadas):** arquivos com prefixo `telco_snapshot_sim_`; clientes novos com ID `SIM-S<n>-<seq>`; `simulado = 1` em `stg.controle_lote` e `dw.controle_carga`. O `manifesto.json` traz o aviso "DADOS SIMULADOS".
+- **Onde ficam:** `data/processed/simulacao/`, ignorado pelo Git (derivado do dataset sem licença de redistribuição). O gerador é versionado.
+- **Simplificações assumidas:** `tenure` limitado a 72 (teto das faixas); clientes que cancelam permanecem na base com `Churn = Yes`; nenhum cliente deixa de aparecer entre snapshots.
+
+### 9.3 Data de referência do lote real
+- O dataset não informa data. O projeto **atribui** 31/01/2026 ao lote real (`src/config.py`), para ele ocupar um lugar na linha do tempo. A data é uma premissa, e o lote continua marcado como real (`simulado = 0`).
+
+### 9.4 Tipo de SCD por atributo
+| Atributo | Tipo | Motivo |
+|---|---|---|
+| `genero` | Tipo 1 (sobrescreve) | uma mudança é correção de cadastro, não um fato da vida; guardar histórico perpetuaria o erro |
+| `idoso`, `parceiro`, `dependentes` | Tipo 2 (nova versão) | mudanças reais; a análise precisa saber como o cliente era na época |
+- O Tipo 1 atualiza **todas** as versões do cliente, para o histórico não ficar com valores diferentes de um dado que foi corrigido.
+- Atributos de contrato e pagamento não são versionados na `dim_cliente`: a mudança aparece na fato, que aponta para outra linha de `dim_contrato` ou `dim_pagamento` no snapshot seguinte.
+
+### 9.5 `dim_cliente` versionada
+- **Colunas novas:** `data_inicio`, `data_fim`, `versao_atual`, `id_lote_origem`.
+- **Vigência:** intervalo fechado no início e aberto no fim, `[data_inicio, data_fim)`. A versão atual tem `data_fim = 9999-12-31`. Com esse intervalo, a busca é `data >= inicio AND data < fim` e as vigências se encaixam sem sobreposição.
+- **Restrições:** `UNIQUE (customer_id, data_inicio)`; índice único filtrado (`WHERE versao_atual = 1`) garante uma única versão atual por cliente; `CHECK (data_fim > data_inicio)`; `CHECK` ligando `versao_atual` a `data_fim`.
+- **Substitui** a `UNIQUE (customer_id)` da Fase 6, como previsto.
+
+### 9.6 `dim_data`
+- Uma linha por dia, de 01/01/2026 a 31/12/2027 (730 linhas). `sk_data` no formato `yyyymmdd`.
+- **Exceção à chave substituta sem significado:** a chave da data é legível, ordenável e estável. Nomes de mês escritos com `CHOOSE`, para não depender do idioma do servidor.
+
+### 9.7 `fato_retencao` v2
+- **Grão:** um cliente (versão vigente) em um snapshot (data). Nova chave `sk_data` e chave primária `(sk_cliente, sk_data)`.
+- **Ligação com `dim_cliente`:** por `customer_id` e pela vigência na data do snapshot, para a fato guardar a versão que valia **naquele momento**.
+- `id_lote_origem` permanece como rastreabilidade, mas deixou de fazer parte da chave: o lote é um acidente da carga, a data é o que identifica o snapshot.
+
+### 9.8 `dw.controle_carga` e procedure por lote
+- **`dw.controle_carga`:** uma linha por tentativa de carga (lote, tipo, data, simulado, contadores, status, mensagem de erro). Índice único filtrado permite **um** `SUCESSO` por lote, o que impede carregar o mesmo lote duas vezes.
+- **`sp_carregar_dw(@id_lote)`:** carrega um lote por chamada. O Python lista os lotes pendentes (Staging com sucesso e sem carga no DW) em ordem cronológica e chama a procedure para cada um.
+- **Erros da procedure:** 50001 (lote inexistente ou sem data), 50002 (já carregado), 50003 (fora de ordem cronológica), 50004 (data fora de `dim_data`). A ordem cronológica é obrigatória, porque o SCD2 fecha e abre versões em sequência.
+- **Registro de falha:** o `ROLLBACK` desfaz o registro de sucesso junto com a carga, então a falha é registrada pelo Python (`registrar_falha`) em `dw.controle_carga`, com a mensagem.
+- **Contadores:** clientes novos (versões inseridas menos versões fechadas), clientes com SCD1 (distintos) e versões fechadas por SCD2.
+
+### 9.9 Migração por reconstrução
+- A fato e `dim_cliente` mudam de estrutura. Como o DW é derivado da Staging (ELT), a migração descarta essas duas tabelas (e `controle_carga`) e recarrega os lotes. As outras dimensões ficam. O script é reexecutável (`DROP ... IF EXISTS`). A Staging, intacta, é o que torna isso seguro.
+
+### 9.10 Verificações do histórico (`src/validation/historico.py`)
+- **Contadores independentes:** os contadores de cada carga (novos, SCD1, SCD2, linhas) são comparados com os obtidos **comparando os arquivos** snapshot contra snapshot. É um caminho independente da procedure, na mesma lógica da reconciliação com o Pandas.
+- **Estrutura:** uma versão atual por cliente; vigências sem buraco nem sobreposição; fato apontando para versão vigente na data; linhas da fato por lote iguais às da Staging; simulação identificável.
+- **Reexecução:** recarregar um lote já carregado é recusado e não altera a fato.
+
+### 9.11 Orquestração
+- `python -m src.orchestration.executar_pipeline` roda o arquivo real; com `--simulacao` inclui os snapshots simulados. As verificações rodam sempre; qualquer divergência encerra com código 2.
+
+### 9.12 Limitações conhecidas
+- Cliente que desaparece de um snapshot não é tratado (a carga não encerra a vigência nem registra cancelamento).
+- O gerador usa números aleatórios com semente fixa. As contagens (novos, SCD1, SCD2, linhas) dependem só dos parâmetros; quais clientes são sorteados, e portanto receitas e cancelados por snapshot, podem variar com a versão do NumPy. Por isso as verificações comparam cada lote com o seu próprio arquivo.
+- Os resultados sobre os lotes simulados demonstram a técnica e **não** são conclusões sobre clientes reais.
+
+---
+
+## 10. Pendências
+
+- [ ] Fase 9: log em arquivo (`logs/`), agendamento no Windows Task Scheduler e parâmetro `--forcar`.
+- [ ] Tratar cliente que desaparece do snapshot (encerrar vigência).
 - [ ] Implementar a validação de domínio (R04) em `src/validation/` para rodar antes da carga.
 - [ ] Confirmar o padrão "No internet service" nas 6 colunas de internet (R08).
 - [ ] Revisar a quarta checagem de `validar_preparo` (comparar linha a linha, regra R02).
