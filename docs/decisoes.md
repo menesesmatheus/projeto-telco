@@ -1,7 +1,7 @@
 # Registro de decisões: Customer Analytics Data Warehouse (Telco)
 
 Formato de cada entrada: **decisão**, **alternativas consideradas**, **motivo**.
-Última atualização: 29/11/2026.
+Última atualização: 30/11/2026.
 
 ---
 
@@ -155,7 +155,7 @@ Dataset: 7.043 linhas × 21 colunas. Detalhes e evidências em `docs/regras_qual
 
 ## 5. Qualidade dos dados (Fase 5)
 
-- As regras R01 a R27, com evidência, local de execução e tratamento, estão em `docs/regras_qualidade.md`.
+- As regras R01 a R33, com evidência, local de execução e tratamento, estão em `docs/regras_qualidade.md`.
 - Domínios de texto validados (nenhum valor estranho); `tenure` de 0 a 72; `MonthlyCharges` de 18,25 a 118,75; `SeniorCitizen` só 0/1.
 
 ---
@@ -358,10 +358,66 @@ Os dados mostram quem cancelou e as características desses clientes, mas não q
 
 ---
 
-## 10. Pendências
+## 10. Automação e monitoramento (Fase 9)
 
-- [ ] Fase 9: log em arquivo (`logs/`), agendamento no Windows Task Scheduler e parâmetro `--forcar`.
+Instruções de uso em `docs/execucao.md`.
+
+### 10.1 Logs: arquivo rotativo, com o id da execução em cada linha
+- **Decisão:** `logs/pipeline.log` rotativo (cerca de 1 MB, 5 anteriores), formato `data | nível | run_id | mensagem`, mais um console resumido.
+- **Alternativa:** um arquivo por execução. **Motivo da escolha:** um único arquivo rotativo não exige rotina de limpeza, e o `run_id` em cada linha permite isolar uma execução com `Select-String`.
+- **Traceback só no arquivo:** o console mostra a mensagem curta; o detalhe técnico fica no log.
+- **O log é o último recurso:** se o banco estiver fora do ar, é o único registro da execução.
+- `print()` deu lugar ao módulo `logging`, que dá níveis, carimbo de tempo, rotação e destino configurável.
+
+### 10.2 Configurações centralizadas em `src/config.py`
+- Datas de referência, pastas, parâmetros de log, tentativas de conexão, nome da trava e códigos de saída. O que muda de ambiente continua no `.env` (servidor, banco, driver).
+
+### 10.3 Histórico de execuções: `dw.controle_execucao`
+- **Uma linha por execução:** modo, `forcar`, início, fim, status, código de saída, etapa que falhou, mensagem, contagens (lotes na Staging, lotes no DW, linhas da fato, verificações e falhas), usuário, máquina e arquivo de log.
+- **`run_id`** liga a linha da tabela às linhas do log.
+- **Vínculo com os lotes:** `stg.controle_lote` e `dw.controle_carga` ganharam `id_execucao`, preenchido ao fim da execução para todos os lotes criados desde o início dela (inclusive os que falharam). O vínculo é "soft", sem `FOREIGN KEY`, para não travar a manutenção das tabelas de controle.
+- **Status:** `EM_ANDAMENTO`, `SUCESSO`, `FALHA` e `DIVERGENCIA` (rodou, mas uma verificação falhou).
+
+### 10.4 Falha crítica interrompe o fluxo
+- Cada etapa roda dentro de um bloco que registra qual era (`STAGING`, `SIMULACAO`, `DW`, `VERIFICACAO`). Qualquer exceção encerra o fluxo e as etapas seguintes não rodam.
+- **Registrar o fim não pode esconder o resultado:** se a gravação do fechamento falhar, o erro é logado e o código de saída original é mantido.
+- **Ctrl+C** registra a interrupção (`INTERRUPCAO`) e propaga.
+
+### 10.5 Execução única: bloqueio de sessão do SQL Server
+- **Decisão:** `sp_getapplock` com dono `Session`, mantido numa conexão durante toda a execução.
+- **Alternativas:** arquivo de trava (fica preso se o processo morrer) e linha de status `EM_ANDAMENTO` (exige limite de tempo para saber se está viva).
+- **Motivo:** se o processo morrer, a conexão cai e o bloqueio desaparece sozinho. O bloqueio é liberado explicitamente ao final, porque a conexão volta ao pool.
+- Segunda execução simultânea sai com código 3, sem registro e sem tocar nos dados.
+
+### 10.6 Tentativas na conexão
+- Três tentativas, com espera de 5 segundos, apenas ao abrir a conexão da trava. O resto da execução falha rápido: repetir uma carga no meio do caminho esconderia problemas.
+
+### 10.7 Códigos de saída (contrato com o Task Scheduler)
+- `0` sucesso; `1` erro; `2` divergência; `3` já em execução. Erros de uso (argumentos inválidos) também saem com `1`, para não colidir com o `2` que o `argparse` usaria por padrão.
+
+### 10.8 Opção C: `--forcar --data-referencia`
+- **Para que serve:** carregar um extrato novo com o mesmo nome do arquivo já carregado. Era a limitação da trava por nome de arquivo (4.5).
+- **Regras:** `--forcar` exige `--data-referencia` e vice-versa. A data precisa ser posterior à do último lote.
+- **Validação de data na Staging:** a Staging passou a recusar, em qualquer carga, um lote com data de referência igual ou anterior à do último lote com sucesso. Antes, um lote assim entrava na Staging e o DW o recusava para sempre, bloqueando as execuções seguintes.
+
+### 10.9 Agendamento: Windows Task Scheduler
+- `scripts/agendar_pipeline.ps1` registra a tarefa com o Python da `.venv` e a **pasta de trabalho na raiz** do projeto. É o mesmo problema de diretório de trabalho do início do projeto: o Task Scheduler roda de outra pasta.
+- Roda com a conta do usuário e só com ele conectado, porque a autenticação é a do Windows.
+- `-MultipleInstances IgnoreNew` e a trava são duas camadas contra sobreposição.
+- **Limitação:** a agenda é local e não há alerta ativo (e-mail ou mensagem). A falha aparece no log, na tabela e em `LastTaskResult`.
+
+### 10.10 Testes automatizados
+- 34 testes com `pytest`, sem acesso ao banco: logs, trava, tentativas, fluxo do orquestrador (sucesso, falha em cada etapa, divergência, execução em andamento, argumentos, Ctrl+C), contadores do histórico e simulação.
+- O teste do aviso de arquivo já carregado foi validado por mutação: trocar a exceção tratada faz o teste falhar.
+- As verificações contra o banco continuam sendo as do próprio pipeline (reconciliação e histórico).
+
+---
+
+## 11. Pendências
+
 - [ ] Tratar cliente que desaparece do snapshot (encerrar vigência).
+- [ ] Alerta ativo de falha (e-mail ou mensagem); hoje a falha fica no log, na tabela e no código de saída.
+- [ ] Fase 10: consultas analíticas em SQL (churn, retenção e receita) e views.
 - [ ] Implementar a validação de domínio (R04) em `src/validation/` para rodar antes da carga.
 - [ ] Confirmar o padrão "No internet service" nas 6 colunas de internet (R08).
 - [ ] Revisar a quarta checagem de `validar_preparo` (comparar linha a linha, regra R02).

@@ -1,6 +1,6 @@
 # Modelo dimensional (Star Schema)
 
-Última atualização: 29/11/2026 (Fase 8). Decisões e justificativas em `docs/decisoes.md` (seções 6 e 9).
+Última atualização: 30/11/2026 (Fase 9). Decisões e justificativas em `docs/decisoes.md` (seções 6 e 9).
 
 ## Processo de negócio e granularidade
 
@@ -94,6 +94,7 @@ A fato liga cada cliente à faixa por intervalo (`tenure BETWEEN meses_min AND m
 
 - **`stg.controle_lote`:** lote da Staging, com `data_referencia` e `simulado`.
 - **`dw.controle_carga`:** uma linha por tentativa de carga do DW (tipo `FULL`/`INCREMENTAL`, contadores, status, erro). Índice único filtrado: um `SUCESSO` por lote.
+- **`dw.controle_execucao` (Fase 9):** uma linha por execução do pipeline (modo, início, fim, status, código de saída, etapa que falhou, contagens, `run_id` do log). `stg.controle_lote` e `dw.controle_carga` têm `id_execucao` para ligar cada lote à execução que o criou.
 
 ## Ordem de carga e limpeza
 

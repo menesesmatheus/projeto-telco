@@ -13,6 +13,10 @@ class ArquivoJaCarregado(Exception):
     """Lançada quando o arquivo já tem um lote com status SUCESSO."""
 
 
+class DataReferenciaInvalida(Exception):
+    """Lançada quando a data de referência não é posterior à do último lote carregado."""
+
+
 def arquivo_ja_carregado(conn, arquivo: str) -> bool:
     resultado = conn.execute(
         text(
@@ -22,6 +26,17 @@ def arquivo_ja_carregado(conn, arquivo: str) -> bool:
         {"arq": arquivo},
     )
     return resultado.scalar() > 0
+
+
+def validar_data_referencia(conn, data_referencia: date) -> None:
+    """O DW exige ordem cronológica. Recusar aqui evita um lote que o DW nunca aceitaria."""
+    ultima = conn.execute(
+        text("SELECT MAX(data_referencia) FROM stg.controle_lote WHERE status = 'SUCESSO'")
+    ).scalar()
+    if ultima is not None and data_referencia <= ultima:
+        raise DataReferenciaInvalida(
+            f"Data de referência {data_referencia} deve ser posterior à do último lote ({ultima})"
+        )
 
 
 def abrir_lote(conn, arquivo: str, data_referencia: date, simulado: bool) -> int:
@@ -51,14 +66,20 @@ def carregar_staging(
     caminho: Path = CAMINHO_CSV,
     data_referencia: date = DATA_REFERENCIA_REAL,
     simulado: bool = False,
+    forcar: bool = False,
 ) -> int:
-    """Carrega um arquivo (snapshot completo) na Staging, como veio, sob um novo lote."""
+    """Carrega um arquivo (snapshot completo) na Staging, como veio, sob um novo lote.
+
+    `forcar=True` ignora a trava de "arquivo já carregado" (extrato novo com o mesmo nome).
+    A data de referência continua precisando ser posterior à do último lote.
+    """
     engine = criar_engine()
     arquivo = caminho.name
 
     with engine.begin() as conn:
-        if arquivo_ja_carregado(conn, arquivo):
+        if not forcar and arquivo_ja_carregado(conn, arquivo):
             raise ArquivoJaCarregado(f"Arquivo {arquivo} já carregado")
+        validar_data_referencia(conn, data_referencia)
         id_lote = abrir_lote(conn, arquivo, data_referencia, simulado)
 
     try:

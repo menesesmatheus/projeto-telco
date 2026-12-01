@@ -1,6 +1,6 @@
 # Regras de qualidade dos dados
 
-Dataset: Telco Customer Churn (7.043 linhas, 21 colunas). Última atualização: 29/11/2026.
+Dataset: Telco Customer Churn (7.043 linhas, 21 colunas). Última atualização: 30/11/2026.
 
 Princípio: **a Staging preserva o dado como chegou; as regras abaixo são aplicadas na passagem Staging → DW** (ELT). Nenhum registro é descartado sem regra definida.
 
@@ -52,6 +52,12 @@ Princípio: **a Staging preserva o dado como chegou; as regras abaixo são aplic
 | R25 | Os contadores de carga batem com a diferença entre os arquivos | Para cada lote: clientes novos, clientes com SCD1, versões SCD2 e linhas da fato iguais ao obtido comparando snapshot contra snapshot | Python (`verificar_contadores`) | Verificação independente da procedure; divergência encerra com código 2 |
 | R26 | Dados simulados são identificáveis | `simulado = 1` nos controles; arquivos `telco_snapshot_sim_*`; IDs `SIM-*` só em versões criadas por lote simulado | SQL + Python | Resultados sobre lotes simulados demonstram a técnica e não representam clientes reais |
 | R27 | Tipo de SCD por atributo | `genero`: Tipo 1; `idoso`, `parceiro`, `dependentes`: Tipo 2 | SQL (procedure) | Tipo 1 sobrescreve todas as versões do cliente; Tipo 2 fecha a versão atual e abre outra |
+| R28 | Cada execução do pipeline fica registrada (início, fim, status, código de saída, etapa que falhou e contagens) | Linha em `dw.controle_execucao` e linhas no log com o mesmo `run_id`; lotes ligados por `id_execucao` | Python + SQL | Se o registro falhar, o resultado real da execução é preservado (log e código de saída) |
+| R29 | Só uma execução por vez | Bloqueio de sessão (`sp_getapplock`); segunda execução sai com código 3 sem registro e sem tocar nos dados; bloqueio liberado ao final e ao morrer o processo | Python + SQL | Teste automatizado da trava (obtida, ocupada, liberada mesmo com falha) |
+| R30 | Falha crítica interrompe o fluxo na etapa em que ocorreu | Etapas seguintes não rodam (testado para Staging e DW); `etapa_falha` registrada | Python | Ctrl+C registra `INTERRUPCAO` |
+| R31 | Código de saída informa o resultado à automação | 0 sucesso, 1 erro, 2 divergência, 3 já em execução; argumentos inválidos saem com 1 | Python | Contrato com o Task Scheduler (`LastTaskResult`) |
+| R32 | A Staging só aceita lote com data de referência posterior à do último lote com sucesso | Erro `DataReferenciaInvalida` antes de abrir o lote | Python | Evita lote que o DW recusaria para sempre; `--forcar` não contorna esta regra |
+| R33 | Simulação reprodutível e com invariantes | Mesma semente gera os mesmos arquivos; contadores do manifesto iguais à diferença entre arquivos; R02 vale em cada snapshot; `tenure` até 72; IDs `SIM-` únicos; churn nunca revertido | Python (`pytest`) | Quais clientes são sorteados pode variar com a versão do NumPy; as contagens não |
 
 ## 5. Armadilhas do `NULL` (camada DW)
 
