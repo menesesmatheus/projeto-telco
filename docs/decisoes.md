@@ -1,7 +1,7 @@
 # Registro de decisões: Customer Analytics Data Warehouse (Telco)
 
 Formato de cada entrada: **decisão**, **alternativas consideradas**, **motivo**.
-Última atualização: 30/11/2026.
+Última atualização: 03/12/2026.
 
 ---
 
@@ -122,7 +122,7 @@ Dataset: 7.043 linhas × 21 colunas. Detalhes e evidências em `docs/regras_qual
 
 ### 4.2 Banco `Projeto_Telco`, schemas `stg` e `dw`
 - **Alternativa:** tudo em `dbo`.
-- **Motivo:** schemas separam camadas e permitem permissões diferentes por camada (por exemplo, o Power BI lê só `dw`).
+- **Motivo:** schemas separam camadas e permitem permissões diferentes por camada (por exemplo, o Power BI lê só `dw`). Na Fase 10 foi criado o schema `analytics` para as views (ver 12.2); a decisão sobre o que o Power BI lê (`dw`, `analytics` ou os dois) está pendente do Bloco E (ver 12.8).
 
 ### 4.3 Tudo `VARCHAR(50)` na tabela `stg.telco_clientes`
 - **Alternativas:** tipos fiéis ao arquivo (`INT`, `DECIMAL`).
@@ -155,7 +155,7 @@ Dataset: 7.043 linhas × 21 colunas. Detalhes e evidências em `docs/regras_qual
 
 ## 5. Qualidade dos dados (Fase 5)
 
-- As regras R01 a R33, com evidência, local de execução e tratamento, estão em `docs/regras_qualidade.md`.
+- As regras R01 a R43, com evidência, local de execução e tratamento, estão em `docs/regras_qualidade.md`.
 - Domínios de texto validados (nenhum valor estranho); `tenure` de 0 a 72; `MonthlyCharges` de 18,25 a 118,75; `SeniorCitizen` só 0/1.
 
 ---
@@ -415,11 +415,134 @@ Instruções de uso em `docs/execucao.md`.
 
 ## 11. Pendências
 
+- [ ] Fase 10, Bloco E: transformar as consultas finais em views no schema `analytics` e decidir o que o Power BI lê (ver 12.8).
+- [ ] Fase 10, Bloco F: escrever `sql/analytics/09_validacao.sql` com a prova, por corte, de 7.043 clientes, 1.869 cancelados e 139.130,85 de receita em risco (ver 12.9).
+- [ ] Fase 10: conferir a execução dos Blocos B, C e D contra os valores de referência do roteiro (segmentos prioritários, Pareto de 80%, churn por snapshot e 285 versões fechadas).
+- [ ] Fase 10: alinhar o vocabulário de "alto" entre o Bloco A (≥ 1,5 × média) e o Bloco B (≥ 1,0 × média) antes do dashboard (ver 12.5).
 - [ ] Tratar cliente que desaparece do snapshot (encerrar vigência).
 - [ ] Alerta ativo de falha (e-mail ou mensagem); hoje a falha fica no log, na tabela e no código de saída.
-- [ ] Fase 10: consultas analíticas em SQL (churn, retenção e receita) e views.
 - [ ] Implementar a validação de domínio (R04) em `src/validation/` para rodar antes da carga.
 - [ ] Confirmar o padrão "No internet service" nas 6 colunas de internet (R08).
 - [ ] Revisar a quarta checagem de `validar_preparo` (comparar linha a linha, regra R02).
 - [ ] Criar `docs/pandas_receitas.md`.
 - [ ] Escrever o README.
+
+---
+
+## 12. Consultas analíticas (Fase 10)
+
+### 12.1 Escopo, arquivos e estado
+| Arquivo (`sql/analytics/`) | Conteúdo | Estado |
+|---|---|---|
+| `01_historico_simulado.sql` | consultas exploratórias que dependem de histórico (Fase 8) | feito |
+| `02_monitoramento.sql` | monitoramento do pipeline (Fase 9) | feito |
+| `03_vws_base_retencao_real_e_total.sql` | views base `analytics.vw_base_retencao_real` e `_total` | feito |
+| `04_taxa_churn_por_corte.sql` | Bloco A: churn por clientes e por receita, por corte | feito; valores conferidos com as tabelas de referência |
+| `05_segmentos_prioritarios.sql` | Bloco B: segmentos contrato × internet para a Marina | escrito; conferência pendente |
+| `06_ranking_pareto.sql` | Bloco C: ranking, participação e Pareto | escrito; conferência pendente |
+| `07_lag_lead.sql` | Bloco D: churn por snapshot e histórico SCD2 | escrito; conferência pendente |
+| Bloco E (views finais) e Bloco F (`09_validacao.sql`) | | pendentes |
+
+### 12.2 Views base no schema `analytics`
+- **Decisão:** duas views que juntam a fato a todas as dimensões, com uma linha por cliente por snapshot e a receita em risco definida uma vez (`mensalidade * churn_flag`):
+  - `vw_base_retencao_real`: só o snapshot **real** mais recente (`simulado = 0`, carga com `SUCESSO`, `data_referencia` igual à maior data real);
+  - `vw_base_retencao_total`: todos os lotes com `SUCESSO`, reais e simulados.
+- **Alternativa:** cada consulta repetir os `JOIN`s com a fato e as dimensões. **Motivo da escolha:** a regra de filtro do snapshot, que o roteiro aponta como o primeiro suspeito quando os números não batem, fica em um único lugar, e as consultas ficam curtas.
+- **Por que a view real filtra pela maior data real, e não por `id_lote`:** se um novo extrato real for carregado com `--forcar`, a view passa a mostrar esse snapshot. Os valores de referência do roteiro (7.043 clientes, 1.869 cancelados, 139.130,85) valem para o lote real inicial; um extrato real diferente teria outros totais.
+- **Ligação com `dim_cliente`:** pelo `sk_cliente` da fato, ou seja, a versão do cliente que valia na data do snapshot.
+- **O `JOIN` com `dw.controle_carga` não duplica linhas:** o índice único filtrado permite um só `SUCESSO` por lote.
+- **Limitação conhecida:** a view total não expõe a coluna `simulado`. O Bloco D obtém essa informação com um `JOIN` em `dw.controle_carga`. Acrescentá-la à view é uma melhoria para o Bloco E.
+
+### 12.3 Convenções comuns às consultas
+- **Taxas:** por clientes = `SUM(cancelado) / COUNT(customer_id)`; por receita = `SUM(receita_em_risco) / SUM(mensalidade)`. `NULLIF` no denominador. `TotalCharges` não entra (R09).
+- **Valores brutos até o fim:** classificações, comparações e variações usam a taxa sem arredondar; o `CAST ... DECIMAL` só aparece no `SELECT` final. Arredondar antes muda resultados (por exemplo, 27,92 − 26,54 daria 1,38 em vez de 1,39).
+- **Parâmetros declarados em CTE:** fatores, pisos e limites vivem numa CTE `parametros`. Médias e totais vêm de consulta, nunca de número digitado. O único lugar com números fixos é a validação (Bloco F), porque eles são o gabarito.
+- **`COUNT(coluna)` em vez de `COUNT(*)`** quando há `LEFT JOIN`.
+- **Filtro sobre resultado de função de janela** exige uma CTE: a janela é calculada depois do `WHERE`.
+
+### 12.4 Bloco A: churn por corte
+- **Empilhar os cortes com `CROSS APPLY (VALUES ...)`:** uma só consulta para contrato, forma de pagamento, faixa de permanência, tipo de internet e idoso, no lugar de cinco consultas com `UNION`.
+- **Categoria com zero clientes não pode sumir:** a consulta parte de uma grade de categorias esperadas e a base entra por `LEFT JOIN`. A grade vem das dimensões (`dim_contrato`, `dim_pagamento`, `dim_faixa_permanencia`, `dim_servico`). **Idoso não tem dimensão:** a lista fixa `Idoso` / `Não Idoso` no `VALUES` é a única fonte.
+- **Categoria vazia** aparece com 0 clientes, somas 0 (`COALESCE`), taxa `NULL` e classificação "Sem clientes", em vez de cair em "Baixo" por causa do `NULL`.
+- **Classificação (Alto / Moderado / Baixo):**
+  - Alto: taxa ≥ 1,5 × a média da base; Moderado: ≥ 0,8 × a média; Baixo: abaixo disso. A média é calculada na consulta e os fatores vivem na CTE `parametros`.
+  - **Por que 1,5 e 0,8:** convenção relativa à média, sem base estatística própria. A escolha é sensível ao corte; por isso o efeito é mostrado. Com médias de 26,54% (clientes) e 30,50% (receita), os limites são ≈ 39,8% / 21,2% por clientes e ≈ 45,8% / 24,4% por receita.
+  - **As duas classificações divergem em alguns casos, e isso é leitura, não erro:** Fiber optic (41,89% por clientes, 40,35% por receita) e Idoso (41,68% e 42,15%) são "Alto" por clientes e "Moderado" por receita, porque a média por receita é mais alta (30,50%) e o limite sobe. A faixa de 25 a 48 meses (20,39% por clientes) fica "Baixo", a 0,8 ponto do limite, e por receita (26,13%) fica "Moderado".
+- **Ordenação:** as faixas saem na ordem do cadastro (`dim_faixa_permanencia.ordem`); os demais cortes, do maior para o menor churn por clientes. A coluna `ordem` e o `RANK` improvisado saíram do `SELECT`: ordenar é papel do `ORDER BY`, e a coluna misturava dois significados (ordem de cadastro e posto no ranking, que pode empatar). A sequência dos cortes é fixa (`ordem_corte`), com `categoria` como desempate determinístico.
+- **Validação:** cada corte foi conferido com as tabelas de referência do roteiro (contrato, pagamento, faixa, internet e idoso). A prova permanente de fechamento com os totais fica no Bloco F.
+
+### 12.5 Bloco B: segmentos prioritários para a Marina
+- **Pedido:** 3 a 5 segmentos com churn alto e relevância financeira, no cruzamento contrato × tipo de internet (9 segmentos).
+- **Regra (parâmetros na CTE `parametros`):**
+  - **Churn alto:** taxa de churn por clientes do segmento ≥ 1,0 × a média da base (acima da média).
+  - **Churn em atenção:** taxa ≥ 0,7 × a média da base.
+  - **Relevante:** participação do segmento na receita em risco total ≥ 5%.
+  - **Prioritário** = relevante + churn alto. **Em observação** = relevante + churn em atenção (e não alto).
+  - A média da base e a receita em risco total vêm de uma CTE (`media_base`), sem número fixo.
+- **Por que a média da base:** referência simples, explicável para a Marina e calculada pelos dados.
+- **Por que 5% de participação:** é um piso de relevância. Abaixo disso, o segmento explica menos de um vigésimo da receita em risco, e uma ação dedicada dificilmente se paga. O resultado não é crítico a esse número: 2% dá o mesmo resultado (ver sensibilidade).
+- **Resultado pelas tabelas de referência (média da base 26,54%):**
+  - Prioritários: Month-to-month × Fiber optic (54,61% de churn, 72,22% da receita em risco) e Month-to-month × DSL (32,22%, 13,20%). Juntos cobrem 85,42% da receita em risco.
+  - Em observação: One year × Fiber optic (19,29%, 7,60%). Com ele, a cobertura chega a 93,02%.
+  - Fora da lista: Month-to-month × No (18,89% de churn, mas só 1,44% da receita em risco: passa no churn e falha na relevância) e os demais, com churn baixo.
+- **Sensibilidade (número de segmentos que passam, relevantes e com churn ≥ fator × média):**
+
+| Fator × média | Piso 2% | Piso 5% | Piso 10% |
+|---|---|---|---|
+| 1,0 | 2 | 2 | 2 |
+| 0,8 | 2 | 2 | 2 |
+| 0,7 | 3 | 3 | 2 |
+| 0,5 | 3 | 3 | 2 |
+
+  A segunda consulta do arquivo reproduz essa tabela. One year × Fiber optic só entra com fator de no máximo ≈ 0,73 (19,29 / 26,54), por isso aparece como "em observação" e não como prioritário.
+- **O que a Marina recebe:** a regra estrita dá 2 segmentos, abaixo dos 3 a 5 pedidos. Em vez de afrouxar o critério até chegar ao número, o projeto entrega 2 prioritários e 1 em observação, e explica por quê: com apenas 9 combinações e uma concentração tão forte, há poucos segmentos com churn realmente alto.
+- **Concentração:** um único segmento explica 72,22% da receita em risco. A recomendação mais útil pode ser concentrar o orçamento ali, e não espalhá-lo.
+- **Ressalvas:** contrato e tempo de casa andam juntos (8.3), e Fiber pode refletir perfil de cliente ou preço. Os dados indicam onde olhar, e não provam causa.
+- **Dois usos de "alto":** no Bloco A, "Alto" é ≥ 1,5 × a média e descreve cada categoria numa escala; no Bloco B, "churn alto" é ≥ 1,0 × a média e serve para escolher segmentos junto com a relevância financeira. Os dois são coerentes dentro de cada bloco, mas o vocabulário precisa ser alinhado antes do dashboard (pendência na seção 11).
+
+### 12.6 Bloco C: ranking, participação e Pareto
+- **Estrutura:** uma CTE agrega os 9 segmentos; as janelas rodam sobre essas 9 linhas, em CTEs encadeadas (ranking e participação, depois acumulado, depois indicador de Pareto). Uma janela não enxerga o alias criado no mesmo `SELECT`, então cada passo lê o anterior.
+- **Ranking dentro de cada contrato:** `RANK() OVER (PARTITION BY contrato ORDER BY receita_em_risco DESC)`.
+- **`RANK`, e não `ROW_NUMBER` ou `DENSE_RANK`:**
+
+| Função | Dois segmentos empatados em 1º |
+|---|---|
+| `ROW_NUMBER` | 1, 2, 3. Nunca repete; o desempate é arbitrário se não for definido. |
+| `RANK` | 1, 1, 3. Repete e pula. |
+| `DENSE_RANK` | 1, 1, 2. Repete e não pula. |
+
+  Com receita em risco ao centavo, empate é improvável. Se ocorrer, o `RANK` preserva a informação (dois em primeiro, o seguinte em terceiro), que o `ROW_NUMBER` esconderia e o `DENSE_RANK` mascararia no salto. O `ROW_NUMBER` seria a escolha para "exatamente uma linha por posição", com desempate explícito.
+- **Participação no total sem `GROUP BY` extra:** `receita_em_risco / SUM(receita_em_risco) OVER ()`, multiplicado por 100. O total vale para as linhas presentes naquele ponto da consulta; filtrar antes da janela mudaria o denominador.
+- **Participação acumulada:** `SUM(participacao) OVER (ORDER BY receita_em_risco DESC, contrato, servico_internet ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)`.
+  - **`ROWS` e não o padrão `RANGE`:** com só `ORDER BY` no `OVER`, o SQL Server usa `RANGE`, que dá o mesmo acumulado a linhas empatadas. `ROWS` acumula linha a linha.
+  - **Desempate completo no `ORDER BY`** (`contrato, servico_internet`), para o resultado ser reproduzível.
+  - **Atenção ao `DESC`:** ele vale só para a coluna ao lado; `ORDER BY receita_em_risco, servico_internet DESC` ordenaria a receita de forma crescente.
+- **Indicador de Pareto:** `CASE WHEN participacao_acumulada - participacao < limite_pareto THEN 1 ELSE 0 END`. Compara o acumulado **anterior** da linha com o limite, para incluir o segmento que cruza a linha dos 80%; comparar o acumulado da própria linha o deixaria de fora. O limite de 80 (convenção) vive na CTE `parametros`. A contagem de segmentos dentro do Pareto sai de `SUM(dentro_pareto) OVER ()`.
+- **Resultado pelas tabelas de referência:** 2 segmentos (Month-to-month × Fiber optic e Month-to-month × DSL) explicam 85,42% da receita em risco; o primeiro sozinho tem 72,22%. As participações somam 100% e o último acumulado é 100,00, porque o arredondamento só ocorre no `SELECT` final.
+- **Duplicação a resolver no Bloco E:** a CTE `segmentos` é a mesma dos Blocos B e C. Uma view com essa agregação deixa a lógica em um lugar só.
+
+### 12.7 Bloco D: LAG e LEAD
+> Só o primeiro snapshot (31/01/2026) é real. Os outros dois são simulados. A "tendência" de alta do churn vem dos parâmetros da simulação (120 e 100 novos cancelamentos em `gerar_snapshots.py`) e **não é um achado** sobre clientes. O bloco demonstra a técnica.
+
+- **Churn por snapshot, com variação (D1):**
+  - A variação, em pontos percentuais, é a taxa atual menos `LAG(taxa) OVER (ORDER BY data_snapshot)`, calculada sobre taxas brutas.
+  - **`LAG` sem valor padrão:** a primeira linha fica `NULL`, que diz "não há snapshot anterior". Um padrão de 0 inventaria uma variação de 26,54 pontos.
+  - **Base:** a view total, com `JOIN` em `dw.controle_carga` para obter a coluna `simulado`, que aparece no resultado.
+  - **Valores de referência:** 26,54% (real), 27,92% e 29,08% (simulados); variação `NULL`, ≈ +1,39 e ≈ +1,16 pontos percentuais.
+  - **Duas nuances:** a primeira variação compara um snapshot real com um simulado; e os clientes novos entram com permanência zero e aumentam o denominador (7.043, 7.123 e 7.183), então parte da variação vem disso, e não só dos novos cancelamentos.
+- **Histórico do cliente (D2):**
+  - `LAG(parceiro) OVER (PARTITION BY customer_id ORDER BY data_inicio)`, e o mesmo para `dependentes` e `idoso`, mostrando valor anterior e atual em cada versão.
+  - **Lê `dw.dim_cliente` direto:** a granularidade da consulta é a versão; a view de retenção tem uma linha por cliente por snapshot e não serve para isso.
+  - **O filtro `WHERE parceiro_anterior IS NOT NULL` fica fora da CTE** (filtro sobre janela) e deixa só as versões criadas por mudança.
+  - **Colunas `mudou_*`:** uma versão nasce porque algum atributo SCD2 mudou, não necessariamente o parceiro; as colunas mostram o que mudou em cada versão. A coluna `versao_simulada` (de `stg.controle_lote`) mostra que todas essas mudanças vêm de lotes simulados.
+- **Provas (D3):**
+  - Versões fechadas e `LAG` não nulo de parceiro, dependentes e idoso: 285 cada (150 do primeiro snapshot simulado e 135 do segundo, pelos parâmetros da simulação).
+  - `LAG` de gênero igual ao valor atual em todas as linhas: prova de que o SCD Tipo 1 sobrescreve todas as versões e não guarda história.
+  - `LEAD(data_inicio)` igual a `data_fim` em todas as versões, ou seja, vigências sem buraco (mesma ideia da verificação R23 do pipeline).
+
+### 12.8 Pendente (Bloco E): o que o Power BI lê
+- **Questão em aberto:** o Power BI (Fase 11) lê `dw`, `analytics` ou os dois?
+- **O que já se sabe:** o modelo estrela em `dw` serve ao relacionamento entre tabelas e às medidas DAX; as views em `analytics` entregam resultados já calculados (churn por segmento, receita em risco, churn por snapshot) e encapsulam regras como o filtro do snapshot real. A decisão e a justificativa serão registradas aqui quando o Bloco E for feito. Qualquer que seja a escolha, as medidas DAX devem ser reconciliadas com as consultas SQL (critério de sucesso do planejamento).
+
+### 12.9 Pendente (Bloco F): validação
+- A prova será uma consulta única, em `sql/analytics/09_validacao.sql`, que mostra para cada quebra (contrato, forma de pagamento, faixa, internet e idoso) que os clientes somam 7.043, os cancelados 1.869 e a receita em risco 139.130,85. É o único arquivo da fase com números fixos no código, porque eles são o gabarito; se uma consulta mudar e deixar de bater, esse arquivo acusa.
