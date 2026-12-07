@@ -1,7 +1,8 @@
 # Registro de decisões: Customer Analytics Data Warehouse (Telco)
 
 Formato de cada entrada: **decisão**, **alternativas consideradas**, **motivo**.
-Última atualização: 03/12/2026.
+Última atualização: 06/12/2026.
+Estado: **projeto concluído** (Fases 1 a 12). As limitações conhecidas estão consolidadas na seção 11.
 
 ---
 
@@ -59,7 +60,7 @@ Formato de cada entrada: **decisão**, **alternativas consideradas**, **motivo**
 ## 2. Organização do código
 
 ### 2.1 Estrutura de pastas
-Conforme a seção 3 do planejamento: `data/{raw,processed}`, `notebooks/`, `src/{extraction,transformation,loading,validation,orchestration}`, `sql/{staging,dimensions,facts,procedures,analytics}`, `logs/`, `docs/`.
+Conforme a seção 3 do planejamento: `data/{raw,processed}`, `notebooks/`, `src/{extraction,transformation,loading,validation,orchestration}`, `sql/{staging,dimensions,facts,procedures,analytics}`, `logs/`, `docs/`. Acrescentadas ao longo do projeto: `src/simulation/` (Fase 8), `sql/migracoes/` (Fase 8), `scripts/` (Fase 9), `tests/` (Fase 9) e `PBI/` (Fase 11: o arquivo `.pbix` do dashboard e o PDF do relatório).
 
 ### 2.2 Regra: notebook para investigar, `src/` para o que vira pipeline
 - **Pergunta-guia:** "Isto é uma pergunta que faço aos dados, ou uma regra que o pipeline vai aplicar?"
@@ -75,12 +76,13 @@ Conforme a seção 3 do planejamento: `data/{raw,processed}`, `notebooks/`, `src
 - Os scripts rodam da raiz com `python -m src.loading.carga_staging`. O `-m` torna os imports `from src... import ...` possíveis; o botão ▶ do VS Code pode falhar nesses imports.
 
 ### 2.5 Git, dados e notebooks
-- **Licença do dataset:** "Data files © Original Authors", sem permissão explícita de redistribuição. O CSV **não** é versionado.
+- **Licença do dataset:** "Data files © Original Authors", sem permissão explícita de redistribuição. O CSV **não** é versionado, e quem clona o repositório baixa o arquivo no Kaggle.
 - **`data/processed/`** também é ignorado: é derivado do dataset.
 - **Pastas vazias:** mantidas com `.gitkeep` e regra de exceção (`!`) no `.gitignore`. A regra usa `pasta/*` e não `pasta/`, senão a exceção não funciona.
 - **`.env`** nunca é versionado; o `.env.example` (sem valores reais) é.
 - **Outputs de notebooks:** removidos antes de versionar, porque podem conter linhas do dataset e caminhos da máquina.
 - **No README:** link da fonte (Kaggle) e nome esperado do arquivo em `data/raw/`.
+- **Exceção deliberada: o `.pbix`.** O arquivo do dashboard embute uma cópia dos dados importados. Por decisão do autor, ele é publicado junto com o PDF do relatório, porque é a entrega do dashboard. O risco e as medidas estão em 13.8.
 
 ### 2.6 Convenção de nomes no DW
 - **Decisão:** nomes em português e `snake_case`, singular (`dim_cliente`, `fato_retencao`, `forma_pagamento`). Prefixos `dim_` e `fato_`; chaves substitutas `sk_*`; constraints `pk_`, `fk_`, `uq_`, `ck_` seguidas de tabela e coluna.
@@ -122,7 +124,7 @@ Dataset: 7.043 linhas × 21 colunas. Detalhes e evidências em `docs/regras_qual
 
 ### 4.2 Banco `Projeto_Telco`, schemas `stg` e `dw`
 - **Alternativa:** tudo em `dbo`.
-- **Motivo:** schemas separam camadas e permitem permissões diferentes por camada. Na Fase 10 foi criado o schema `analytics` para as views, e a decisão sobre o consumo ficou assim: o Power BI lê **somente** `analytics`, nunca `dw` nem `stg` (ver 12.8).
+- **Motivo:** schemas separam camadas e permitem permissões diferentes por camada. Na Fase 10 foi criado o schema `analytics` para as views, e o Power BI lê **somente** `analytics`, nunca `dw` nem `stg` (ver 12.8 e 13).
 
 ### 4.3 Tudo `VARCHAR(50)` na tabela `stg.telco_clientes`
 - **Alternativas:** tipos fiéis ao arquivo (`INT`, `DECIMAL`).
@@ -143,7 +145,7 @@ Dataset: 7.043 linhas × 21 colunas. Detalhes e evidências em `docs/regras_qual
 - **Decisão:** trava por arquivo, mais o DW lendo apenas o último lote com `SUCESSO`.
 - **Como funciona:** `arquivo_ja_carregado` consulta `controle_lote`; se há lote `SUCESSO` para o arquivo, levanta `ArquivoJaCarregado` (exceção própria, ver 7.6) **antes** de abrir o lote.
 - **Por que fora do `try` que marca `FALHA`:** uma carga recusada nunca começou; recusar é uma decisão, não uma falha.
-- **Limitação:** compara pelo nome do arquivo. Mesmo nome com conteúdo novo passaria. Melhoria futura: hash (SHA-256).
+- **Limitação:** compara pelo nome do arquivo. Mesmo nome com conteúdo novo passaria (a opção `--forcar` existe justamente para esse caso, ver 10.8). Melhoria possível: hash (SHA-256).
 
 ### 4.6 Configuração em `.env`
 - Servidor, banco e driver ficam em `.env` (não versionado). Mesmo com autenticação Windows, o nome do servidor é específico da máquina.
@@ -155,7 +157,7 @@ Dataset: 7.043 linhas × 21 colunas. Detalhes e evidências em `docs/regras_qual
 
 ## 5. Qualidade dos dados (Fase 5)
 
-- As regras R01 a R48, com evidência, local de execução e tratamento, estão em `docs/regras_qualidade.md`.
+- As regras R01 a R56, com evidência, local de execução e tratamento, estão em `docs/regras_qualidade.md`.
 - Domínios de texto validados (nenhum valor estranho); `tenure` de 0 a 72; `MonthlyCharges` de 18,25 a 118,75; `SeniorCitizen` só 0/1.
 
 ---
@@ -172,7 +174,7 @@ Desenho completo em `docs/modelo_dimensional.md`.
 ### 6.2 Fato `fato_retencao`
 - **Nome:** `fato_retencao`, por nomear o processo e evitar confusão com `dim_cliente`. A tabela contém toda a base; `churn_flag` marca quem cancelou.
 - **Alternativas de nome:** `fato_churn` (pode sugerir "só cancelados") e `fato_cliente_snapshot`.
-- **Chave primária:** `(sk_cliente, id_lote_origem)`: um cliente aparece no máximo uma vez por lote. Bloqueia duplicação na reexecução e deixa a porta aberta para várias fotos.
+- **Chave primária:** `(sk_cliente, id_lote_origem)`: um cliente aparece no máximo uma vez por lote. Bloqueia duplicação na reexecução e deixa a porta aberta para várias fotos. (Na Fase 8 a chave passou a ser `(sk_cliente, sk_data)`, ver 9.7.)
 - **Medidas:** `churn_flag` (aditiva), `mensalidade` (aditiva), `total_cobrado` (aditiva, com `NULL` nos 11 clientes de `tenure = 0`), `meses_permanencia` (não aditiva; usar média). Taxas não são guardadas: são razões calculadas na consulta.
 - **Valores absolutos preservados:** `meses_permanencia` guarda o `tenure` original; a faixa é só um agrupamento derivado.
 - **Chaves estrangeiras `NOT NULL`** para as cinco dimensões, com `FOREIGN KEY`.
@@ -191,7 +193,7 @@ Desenho completo em `docs/modelo_dimensional.md`.
 - **Chaves substitutas (`IDENTITY`)** isolam o DW de mudanças na chave natural e permitem o SCD2 da Fase 8.
 
 ### 6.4 Faixas de permanência
-- **Cortes:** 0–12, 13–24, 25–48 e 49–72 meses. Proposta adotada como premissa, a validar com a Marina. Referência: quartis do dataset (9, 29 e 55 meses).
+- **Cortes:** 0–12, 13–24, 25–48 e 49–72 meses. Adotados como premissa de projeto, sem validação com um stakeholder real (a Marina é simulada). Referência: quartis do dataset (9, 29 e 55 meses).
 - **Colunas `meses_min`, `meses_max` e `ordem`:** permitem à fato achar a faixa por intervalo e ao Power BI ordenar sem depender do texto do rótulo.
 - **Validação:** cobertura de 0 a 72 sem buraco nem sobreposição, por consulta.
 
@@ -204,8 +206,8 @@ Desenho completo em `docs/modelo_dimensional.md`.
 - **Categorias "No ..." preservadas em `dim_servico`:** diferenciam "recusou" de "não tinha como contratar" (R08). Para contar recusas, filtrar `= 'No'`, nunca `<> 'Yes'`.
 
 ### 6.7 Mudança prevista para a Fase 8 (realizada: ver seção 9)
-- A `UNIQUE (customer_id)` está certa com uma foto só. O SCD2 guarda várias versões do mesmo cliente; a restrição será trocada por um índice único filtrado (uma versão atual por cliente), com colunas de vigência (`data_inicio`, `data_fim`, indicador de versão atual).
-- A chave primária da fato passará a incluir a chave da data quando `dim_data` existir.
+- A `UNIQUE (customer_id)` está certa com uma foto só. O SCD2 guarda várias versões do mesmo cliente; a restrição foi trocada por um índice único filtrado (uma versão atual por cliente), com colunas de vigência (`data_inicio`, `data_fim`, indicador de versão atual).
+- A chave primária da fato passou a incluir a chave da data quando a `dim_data` passou a existir.
 
 ---
 
@@ -214,18 +216,18 @@ Desenho completo em `docs/modelo_dimensional.md`.
 ### 7.1 Padrão das cargas de dimensão
 - `INSERT ... SELECT DISTINCT` a partir da Staging, filtrando o **último lote com `SUCESSO`**, com `NOT EXISTS` comparando todas as colunas da `UNIQUE`.
 - **Por que `NOT EXISTS` se há `UNIQUE`:** a `UNIQUE` é a proteção (o banco recusa a duplicata e dá erro); o `NOT EXISTS` é o comportamento desejado (o script nem tenta inserir o que existe). Sem ele, a segunda execução falharia.
-- **Valor novo na origem:** é inserido e ganha chave nova. Bom para valor legítimo, risco para erro de digitação; por isso a validação de domínio (R04) precisa rodar antes.
-- **Limitação:** a carga não atualiza atributos de um cliente existente. Isso é o SCD (Fase 8).
+- **Valor novo na origem:** é inserido e ganha chave nova. Bom para valor legítimo, risco para erro de digitação (R04).
+- **Limitação:** a carga das dimensões simples não atualiza atributos de um cliente existente. Isso é o SCD, tratado na Fase 8 para `dim_cliente`.
 
 ### 7.2 Carga da fato
 - **`LEFT JOIN` nas dimensões, e não `INNER JOIN`:** com `INNER JOIN`, um cliente sem par sumiria em silêncio; com `LEFT JOIN`, a chave vem `NULL`, viola o `NOT NULL` e a carga falha alto.
 - **`total_cobrado`:** `NULLIF(LTRIM(RTRIM(...)), '')` antes do `TRY_CAST`, tornando a regra R02 explícita.
-- **Proteção:** `THROW` se não houver lote `SUCESSO`; `NOT EXISTS` na chave `(sk_cliente, id_lote_origem)` para a carga ser reexecutável.
+- **Proteção:** `THROW` se não houver lote `SUCESSO`; `NOT EXISTS` na chave da fato para a carga ser reexecutável.
 
 ### 7.3 Ordem de carga e limpeza
 - **Carga:** as cinco dimensões primeiro, a fato por último (a fato referencia as dimensões).
 - **Limpeza:** ordem inversa (fato, depois dimensões). Com `FOREIGN KEY`, o `TRUNCATE` é recusado nas tabelas referenciadas, mesmo vazias; usar `DELETE`. O `DELETE` não zera o `IDENTITY`.
-- A orquestração da Fase 9 precisa respeitar essa ordem.
+- A orquestração da Fase 9 respeita essa ordem.
 
 ### 7.4 Reconciliação Staging × DW
 - Fato: 7.043 linhas; 1.869 cancelados; receita total 456.116,60; receita dos cancelados 139.130,85; 11 `total_cobrado` nulos; taxa por clientes 26,54%; taxa por receita 30,50%. Todos iguais ao gabarito do Pandas.
@@ -248,7 +250,7 @@ Desenho completo em `docs/modelo_dimensional.md`.
 - **Arquivo já carregado (opção B):** é um aviso e não uma falha; o pipeline segue para o DW.
   - **Alternativas:** (A) parar com erro; (C) parâmetro `--forcar`.
   - **Motivo:** o DW é idempotente (`NOT EXISTS` e a chave da fato fazem a segunda execução inserir 0 linhas), então o pipeline pode rodar em horário fixo, com ou sem arquivo novo.
-  - **Custo:** sem arquivo novo, o pipeline "passa" sem fazer nada de novo; por isso o aviso é impresso e, na Fase 9, vai para o log.
+  - **Custo:** sem arquivo novo, o pipeline "passa" sem fazer nada de novo; por isso o aviso é impresso e vai para o log.
 - **Exceção própria `ArquivoJaCarregado`:** capturar `ValueError` seria largo demais, porque esse erro surge por outros motivos e um defeito real seria tratado como "já carregado".
 - **Códigos de saída (contrato com a automação):** `0` tudo certo; `1` erro de execução (conexão, leitura, procedure); `2` o pipeline rodou, mas o DW não bate com o gabarito. Nenhuma falha é engolida: a mensagem vai para o erro padrão e o código é diferente de zero.
 - **Cenários testados:** (1) estado atual: aviso de arquivo já carregado, procedure com tudo 0, reconciliação `OK`, código 0; (2) DW limpo: repovoado e reconciliado, código 0; (3) `DB_NAME` inexistente no `.env`: mensagem de erro e código 1.
@@ -258,7 +260,7 @@ Desenho completo em `docs/modelo_dimensional.md`.
 - **Métricas:** linhas (7.043), cancelados (1.869), receita total (456.116,60), receita dos cancelados (139.130,85) e `total_cobrado` nulos (11). Todas `OK`.
 - **`round(float(...), 2)`:** o SQL devolve `Decimal` (exato) e o Pandas devolve `float` (binário). Somar milhares de floats acumula ruído de arredondamento, e um `==` direto falharia mesmo com os dois lados certos. Compara-se até os centavos.
 - **Divergência é falha:** qualquer métrica `DIVERGENTE` encerra o pipeline com código 2.
-- **Escopo do DW:** a consulta olha só o último lote com `SUCESSO`, para a reconciliação não somar lotes antigos quando existirem.
+- **Escopo do DW:** desde a Fase 8, cada lote é reconciliado com o seu próprio arquivo (ver 9.10).
 
 ---
 
@@ -271,7 +273,7 @@ Desenho completo em `docs/modelo_dimensional.md`.
 ### 8.2 Fórmulas de taxa de churn
 - **Por clientes:** 1.869 / 7.043 = **26,5%**.
 - **Por receita mensal** (`MonthlyCharges`): 139.130,85 / 456.116,60 = **30,5%**.
-- **Leitura:** quem cancelou pagava em média mais (≈ 74,4) que quem ficou (≈ 61,3). As duas visões serão mantidas nos dashboards.
+- **Leitura:** quem cancelou pagava em média mais (≈ 74,4) que quem ficou (≈ 61,3). As duas visões são mantidas nos dashboards.
 - **Cuidado:** são percentuais sobre a base na foto, não taxa mensal nem anual.
 
 ### 8.3 Hipótese da Marina: contratos mensais cancelam mais (confirmada)
@@ -286,10 +288,10 @@ Desenho completo em `docs/modelo_dimensional.md`.
 ### 8.4 Granularidade da fonte e limitação de data
 - **Uma linha = um cliente em um único momento** (foto), com a marcação de quem já cancelou.
 - Sem data: não há série temporal, periodicidade da taxa nem coortes reais. `tenure` dá uma noção indireta de tempo.
-- Histórico (SCD2) e cargas incrementais serão **simulados e identificados como simulação**.
+- Histórico (SCD2) e cargas incrementais são **simulados e identificados como simulação**.
 
-### 8.5 O que será comunicado à Marina
-Os dados mostram quem cancelou e as características desses clientes, mas não quando nem por quê. Por isso o projeto entrega comparações entre segmentos (contrato, permanência, pagamento, serviços), e não tendência ao longo do tempo. Os percentuais descrevem a base nesta foto e não podem ser lidos como taxa mensal ou anual. Associações, como a do contrato mensal, indicam onde olhar, mas não provam causa. Essas ressalvas aparecerão no dashboard e no README, ao lado de cada número.
+### 8.5 O que é comunicado à Marina
+Os dados mostram quem cancelou e as características desses clientes, mas não quando nem por quê. Por isso o projeto entrega comparações entre segmentos (contrato, permanência, pagamento, serviços), e não tendência ao longo do tempo. Os percentuais descrevem a base nesta foto e não podem ser lidos como taxa mensal ou anual. Associações, como a do contrato mensal, indicam onde olhar, mas não provam causa. Essas ressalvas aparecem no rodapé de cada página do dashboard (13.5) e no README.
 
 ---
 
@@ -413,19 +415,31 @@ Instruções de uso em `docs/execucao.md`.
 
 ---
 
-## 11. Pendências
+## 11. Limitações conhecidas e fora de escopo
 
-- [ ] Fase 10: alinhar o vocabulário de "alto" entre o Bloco A (≥ 1,5 × média) e o Bloco B (≥ 1,0 × média) antes do dashboard (ver 12.5).
-- [ ] Fase 10: conceder `SELECT` no schema `analytics` ao usuário do Power BI e testar o acesso com esse usuário, sem permissão no `dw` (ownership chaining, ver 12.8).
-- [ ] Fase 11: agendar a atualização do modelo do Power BI depois do horário do pipeline (hoje 06:00); o modo Importação guarda uma cópia dos dados.
-- [ ] Ao carregar um novo lote simulado: atualizar o grupo F5 de `sql/analytics/09_validacao.sql`, a seção 9.2 e as regras R42 e R43 (ver 12.10).
-- [ ] Tratar cliente que desaparece do snapshot (encerrar vigência).
-- [ ] Alerta ativo de falha (e-mail ou mensagem); hoje a falha fica no log, na tabela e no código de saída.
-- [ ] Implementar a validação de domínio (R04) em `src/validation/` para rodar antes da carga.
-- [ ] Confirmar o padrão "No internet service" nas 6 colunas de internet (R08).
-- [ ] Revisar a quarta checagem de `validar_preparo` (comparar linha a linha, regra R02).
-- [ ] Criar `docs/pandas_receitas.md`.
-- [ ] Escrever o README.
+O projeto está concluído. Estas são as fronteiras do que ele entrega, registradas para que ninguém leia o resultado além do que ele sustenta.
+
+**Dados e análise**
+- O dataset é uma foto única, sem datas: não há série temporal, taxa mensal ou anual, nem coortes reais (8.4). Quando e por que o cliente saiu não está nos dados.
+- Os resultados são associações. Contrato e tempo de casa andam juntos (8.3), e o dataset não separa os dois efeitos; nada aqui prova causa.
+- O histórico (SCD2) e os snapshots seguintes ao primeiro são **simulados** (9.2). Demonstram a técnica, e a tendência de alta do churn vem dos parâmetros da simulação, não de clientes reais (12.7).
+- As faixas de permanência e os limites das regras de classificação, de relevância e de Pareto são premissas de projeto, sem validação com um stakeholder real, porque a Marina é uma persona simulada (6.4, 12.4 e 12.5).
+- A moeda do dataset não é informada; os valores aparecem sem símbolo (13.4).
+
+**Pipeline**
+- Cliente que desaparece de um snapshot não é tratado (9.12).
+- A trava de reexecução compara o nome do arquivo, e não o conteúdo; a opção `--forcar` cobre o caso de extrato novo com o mesmo nome (4.5 e 10.8).
+- O pipeline foi desenhado para um lote real e snapshots simulados. Carregar um segundo lote real depois dos simulados exigiria guardar cada extrato com nome próprio e descartar os lotes simulados, porque o SCD2 compararia o extrato real com o estado já alterado pela simulação.
+- Não há alerta ativo de falha: ela fica no log, na tabela de execuções e no código de saída (10.9). A agenda é local e depende de a máquina estar ligada.
+- A validação de domínio das colunas categóricas (R04) foi feita por consulta; não é uma etapa automática antes da carga. O padrão "No internet service" foi confirmado em `OnlineSecurity` e `StreamingTV`; as demais colunas de internet seguem a mesma lógica, mas não foram conferidas uma a uma (R08).
+- A quarta checagem de `validar_preparo` compara contagens (11 e 11), e a regra R02 exigiria comparar linha a linha. A regra vale nos dados atuais e é validada nos testes da simulação (R33).
+
+**Power BI**
+- Modo Importação: o dashboard só mostra um lote novo depois de atualizar o modelo. Publicar no Power BI Service e agendar a atualização está fora do escopo.
+- O desenho de produção prevê um usuário do Power BI com `SELECT` apenas no schema `analytics`. O acesso restrito (as views leem o `dw` por ownership chaining, que exige o mesmo dono nos dois schemas) não foi testado: no ambiente do projeto, o Power BI conecta com a conta Windows do autor.
+- O `.pbix` contém o nome da instância SQL do autor nas consultas do Power Query. Não é credencial, mas é específico da máquina: quem quiser atualizar o modelo precisa trocar o servidor nas consultas.
+- O Power BI importa os valores monetários como número de ponto flutuante; as reconciliações comparam até os centavos (R51).
+- O `.pbix` publicado embute uma cópia dos dados do dataset (13.8).
 
 ---
 
@@ -441,11 +455,11 @@ Instruções de uso em `docs/execucao.md`.
 | `05_segmentos_prioritarios.sql` | Bloco B: segmentos contrato × internet para a Marina | feito; conferido |
 | `06_ranking_pareto.sql` | Bloco C: ranking, participação e Pareto | feito; conferido |
 | `07_lag_lead.sql` | Bloco D: churn por snapshot e histórico SCD2 | feito; conferido |
-| `08_views_modelo_estrela.sql` | Bloco E: 7 views do modelo estrela (fato real e dimensões) | criado; validado no grupo F4 |
-| `08_views_resultados.sql` | Bloco E: 6 views de resultados prontos | criado; validado nos grupos F1, F2, F3 e F5 |
+| `08_views_modelo_estrela.sql` | Bloco E: 7 views do modelo estrela (fato real e dimensões) | feito; validado no grupo F4 |
+| `08_views_resultados.sql` | Bloco E: 6 views de resultados prontos | feito; validado nos grupos F1, F2, F3 e F5 |
 | `09_validacao.sql` | Bloco F: validação das views contra o gabarito | feito; 0 divergências |
 
-A Fase 10 está concluída pelo critério do planejamento (resultados testados e compreendidos). Restam apenas o alinhamento de vocabulário e a permissão do usuário do Power BI, listados na seção 11.
+A Fase 10 está concluída pelo critério do planejamento: os resultados foram testados e compreendidos.
 
 ### 12.2 Views base no schema `analytics`
 - **Decisão:** duas views que juntam a fato a todas as dimensões, com uma linha por cliente por snapshot e a receita em risco definida uma vez (`mensalidade * churn_flag`):
@@ -470,6 +484,7 @@ A Fase 10 está concluída pelo critério do planejamento (resultados testados e
   - sem `SELECT *` na lista final, para a view não congelar as colunas;
   - `CREATE OR ALTER`, para o script ser reexecutável; a CTE `parametros` fica no topo de cada view que tem regra, e mudar um limite exige recriar a view.
 - **Lógica compartilhada vive em uma view só:** a agregação contrato × internet, que existia igual nos Blocos B e C, virou `vw_segmentos_contrato_internet`.
+- **Unidade das taxas nas views de resultado:** pontos percentuais (54,61, e não 0,5461). Quem consome precisa formatar como `0.00"%"` e não como `0.00%` (ver 13.7).
 
 ### 12.4 Bloco A: churn por corte
 - **Empilhar os cortes com `CROSS APPLY (VALUES ...)`:** uma só consulta para contrato, forma de pagamento, faixa de permanência, tipo de internet e idoso, no lugar de cinco consultas com `UNION`.
@@ -511,7 +526,7 @@ A Fase 10 está concluída pelo critério do planejamento (resultados testados e
 - **Concentração:** um único segmento explica 72,22% da receita em risco. A recomendação mais útil pode ser concentrar o orçamento ali, e não espalhá-lo.
 - **Ressalvas:** contrato e tempo de casa andam juntos (8.3), e Fiber pode refletir perfil de cliente ou preço. Os dados indicam onde olhar, e não provam causa.
 - **View:** `vw_segmentos_prioritarios` (9 linhas), com `ordem_exibicao` e com os parâmetros expostos nas colunas `regra_fator_alto`, `regra_fator_atencao` e `regra_participacao_minima_pct`, para o dashboard mostrar qual critério foi aplicado.
-- **Dois usos de "alto":** no Bloco A, "Alto" é ≥ 1,5 × a média e descreve cada categoria numa escala; no Bloco B, "churn alto" é ≥ 1,0 × a média e serve para escolher segmentos junto com a relevância financeira. Os dois são coerentes dentro de cada bloco, mas o vocabulário precisa ser alinhado antes do dashboard (pendência na seção 11).
+- **Dois usos de "alto", com vocabulários separados:** no Bloco A, "Alto" é ≥ 1,5 × a média e descreve cada categoria numa escala; no Bloco B, "churn alto" é ≥ 1,0 × a média e serve, junto com a relevância financeira, para escolher segmentos. Para os dois não se confundirem, o dashboard usa os rótulos Alto / Moderado / Baixo só na página 2 (classificação por categoria) e Prioritário / Em observação na página 3 (seleção de segmentos).
 
 ### 12.6 Bloco C: ranking, participação e Pareto
 - **Estrutura:** uma CTE agrega os 9 segmentos; as janelas rodam sobre essas 9 linhas, em CTEs encadeadas (ranking e participação, depois acumulado, depois indicador de Pareto). Uma janela não enxerga o alias criado no mesmo `SELECT`, então cada passo lê o anterior.
@@ -556,6 +571,8 @@ A Fase 10 está concluída pelo critério do planejamento (resultados testados e
   - `LEAD(data_inicio)` igual a `data_fim` em todas as versões, ou seja, vigências sem buraco (mesma ideia da verificação R23 do pipeline).
 
 ### 12.8 Consumo pelo Power BI: só o schema `analytics`
+> O que foi montado no Power BI a partir desta decisão está na seção 13.
+
 - **Decisão:** o Power BI lê **somente** o schema `analytics`, nunca `dw` nem `stg`. O schema expõe dois tipos de view, com papéis distintos:
   - **Modelo estrela** (`08_views_modelo_estrela.sql`, 7 views): `vw_fato_retencao`, `vw_dim_cliente`, `vw_dim_contrato`, `vw_dim_pagamento`, `vw_dim_servico`, `vw_dim_faixa_permanencia` e `vw_dim_data`. São importadas e relacionadas (um-para-muitos, dimensão para fato, filtro em uma direção), e as medidas DAX (churn por clientes, churn por receita, receita em risco) são calculadas sobre elas.
   - **Resultados prontos** (`08_views_resultados.sql`, 5 views de consumo): `vw_churn_por_corte`, `vw_segmentos_prioritarios`, `vw_pareto_segmentos`, `vw_churn_por_snapshot` e `vw_historico_cliente`. São tabelas soltas, sem relacionamento, para o que é regra de negócio ou difícil em DAX (classificação, regra de segmentos, Pareto, `LAG` entre snapshots). A sexta view do arquivo, `vw_segmentos_contrato_internet`, é auxiliar: o Power BI não precisa importá-la.
@@ -568,13 +585,13 @@ A Fase 10 está concluída pelo critério do planejamento (resultados testados e
 - **A fato do modelo só tem o snapshot real.** `vw_fato_retencao` usa o mesmo filtro de `vw_base_retencao_real` (carga `SUCESSO`, `simulado = 0`, maior data real). Assim, as páginas principais saem corretas sem filtro nenhum: cada cliente aparece uma vez e não há dado simulado misturado. A história vai pela view agregada `vw_churn_por_snapshot`, com a coluna `origem`, em página separada e rotulada como simulação (R26).
 - **`vw_dim_cliente` só traz as versões referenciadas pela fato real:** ficam de fora os clientes `SIM-` e as versões criadas por lotes simulados. Acrescentei a coluna `idoso_rotulo` ('Idoso' / 'Não Idoso'), que resolve o rótulo legível (6.6) na própria view.
 - **Dimensões pequenas (contrato, pagamento, serviço, faixa e data) são cópias completas**, com os mesmos nomes de coluna e de chave do `dw`, para o Power BI detectar os relacionamentos pelo nome. Na faixa de permanência, o rótulo deve ser ordenado pela coluna `ordem`.
-- **Medidas e reconciliação:** as medidas DAX devem ser reconciliadas com as consultas SQL e com `09_validacao.sql` (critério de sucesso do planejamento).
-- **Permissões:** `SELECT` no schema `analytics` para o usuário do Power BI, sem acesso a `dw` e `stg`. As views leem o `dw` por ownership chaining, que exige o mesmo dono nos dois schemas; o acesso deve ser testado com um usuário de teste (pendência na seção 11).
-- **Atualização:** no modo Importação, o Power BI guarda uma cópia dos dados. O dashboard só mostra um lote novo depois de atualizar o modelo, e a atualização agendada deve vir depois do horário do pipeline.
+- **Medidas e reconciliação:** as medidas DAX foram reconciliadas com as consultas SQL e com `09_validacao.sql` (critério de sucesso do planejamento). O resultado está em 13.6.
+- **Permissões:** o desenho de produção é um usuário do Power BI com `SELECT` só no schema `analytics`, sem acesso a `dw` e `stg`. As views leem o `dw` por ownership chaining, que exige o mesmo dono nos dois schemas. Esse acesso restrito não foi testado (seção 11).
+- **Atualização:** no modo Importação, o Power BI guarda uma cópia dos dados. O dashboard só mostra um lote novo depois de atualizar o modelo.
 
 ### 12.9 Bloco F: validação
 - **Arquivo:** `sql/analytics/09_validacao.sql`. É o único arquivo da fase com números fixos no código, porque eles são o gabarito: se uma view mudar e deixar de bater, o arquivo acusa.
-- **O que lê:** as **views entregues**, e não as consultas originais. A prova é do que o Power BI vai consumir.
+- **O que lê:** as **views entregues**, e não as consultas originais. A prova é do que o Power BI consome.
 - **Como funciona:** o script grava cada verificação (grupo, descrição, valor esperado, valor obtido) numa tabela temporária e devolve uma linha por verificação, com `status` `OK` ou `DIVERGE`, e um resumo com o total de verificações e de divergências.
 - **Grupos:**
   - **F0, base real:** 7.043 clientes, 1.869 cancelados, receita total 456.116,60 e receita em risco 139.130,85.
@@ -584,7 +601,7 @@ A Fase 10 está concluída pelo critério do planejamento (resultados testados e
   - **F4, modelo estrela:** totais da fato, mesmas linhas de `vw_base_retencao_real`, grão `(sk_cliente, sk_data)` sem repetição, nenhuma linha da fato sem par nas 6 dimensões, `vw_dim_cliente` com 7.043 linhas e clientes distintos e sem clientes `SIM-`, e tamanho das dimensões (3, 8, 322, 4 e 730).
   - **F5, snapshots e histórico:** as 3 linhas de `vw_churn_por_snapshot` (simulado, taxa e variação), 285 linhas em `vw_historico_cliente`, 285 versões fechadas em `dim_cliente` e nenhuma mudança vinda de lote real.
 - **Resultado:** todas as verificações `OK`, 0 divergências.
-- **Limitação:** o gabarito de F5 vale para os 3 lotes atuais (1 real e 2 simulados). Os demais grupos usam o lote real e não mudam com lotes simulados.
+- **Pré-requisito do grupo F5:** o gabarito vale para os 3 lotes atuais (1 real e 2 simulados); sem `--simulacao` esse grupo mostra `DIVERGE`. Os demais grupos usam o lote real e não mudam com lotes simulados.
 
 ### 12.10 Efeito de novos lotes sobre as views
 - **Views que mudam com um novo lote simulado:** `vw_churn_por_snapshot` (ganha uma linha, com a variação calculada pelo `LAG`), `vw_base_retencao_total` e `vw_historico_cliente` (ganha versões, se o lote tiver mudanças SCD2).
@@ -595,3 +612,110 @@ A Fase 10 está concluída pelo critério do planejamento (resultados testados e
   - apagar `manifesto.json` em `data/processed/simulacao/`, porque o orquestrador só chama `gerar_snapshots()` quando o manifesto não existe.
 - **O que atualizar junto:** o grupo F5 de `09_validacao.sql` (taxas, número de linhas, 285 versões), a seção 9.2 e as regras R42 e R43. A segunda variação (+1,16) e os denominadores (7.043, 7.123 e 7.183) mudam com o novo lote.
 - **Power BI:** as views atualizam no banco assim que o pipeline carrega o lote, mas o modelo importado só reflete o lote novo após a atualização (12.8).
+
+---
+
+## 13. Power BI (Fase 11)
+
+Entrega em `PBI/`: o arquivo `.pbix` do dashboard e o PDF do relatório. O projeto foi construído no formato PBIP (modelo em TMDL e relatório em definição de texto), com o tema `Telco_Navy_20261205`.
+
+### 13.1 Escopo e estado
+- **Concluído:** modelo semântico (tabelas, relacionamentos, medidas), 4 páginas, reconciliação com o SQL, revisão do projeto com as correções de modelo e de visual aplicadas, `.pbix` e PDF publicados.
+- **Como foi construído:** o relatório e os visuais foram montados no Power BI Desktop; o modelo semântico foi configurado e verificado por um MCP de modelagem do Power BI (relacionamentos, medidas, formatos e consultas DAX de reconciliação). O MCP só enxerga o modelo, e não as páginas e os visuais; os ajustes de visual foram feitos e conferidos pelo autor no Desktop.
+
+### 13.2 Tabelas do modelo
+- **Importação (modo Importação)** das views do schema `analytics`: 7 do modelo estrela e 5 de resultados prontos (12.8). `vw_segmentos_contrato_internet` é auxiliar e não foi importada.
+- **Nomes legíveis:** as tabelas chegaram como `analytics vw_...`, ilegível em DAX. Foram renomeadas: `Fato Retenção`, `Cliente`, `Contrato`, `Pagamento`, `Serviço`, `Faixa Permanência`, `Data`, `Churn por Corte`, `Churn por Snapshot`, `Segmentos Prioritários`, `Pareto Segmentos` e `Histórico Cliente`.
+- **Tabelas que não vêm do SQL:** `_Medidas` (13.4) e `Atributos Histórico` (tabela auxiliar solta, com os três atributos SCD2, que alimenta o gráfico de alterações da página 4).
+- **Rótulos em português:** colunas calculadas `Contrato Exibição` (Mensal, Anual, Bienal), `Internet Exibição` (DSL, Fibra óptica, Sem internet) e `segmento` ("contrato × internet") em `Segmentos Prioritários` e `Pareto Segmentos`. O valor original em inglês permanece nas colunas de origem, que são a base da reconciliação. **Motivo:** `No` num segmentador é ambíguo ("sem internet"), e o dashboard é para uma diretora brasileira.
+- **Colunas:** chaves `sk_*` e `id_lote_origem` ocultas; colunas numéricas da fato sem soma automática (o analista usa as medidas); `Faixa Permanência[rotulo]` ordenado por `ordem`.
+- **Tipos numéricos:** o Desktop importa os `DECIMAL` do SQL como número decimal de ponto flutuante. O fechamento é exato nos totais; por prudência, as reconciliações comparam até os centavos.
+
+### 13.3 Relacionamentos
+- **Decisão:** 6 relacionamentos, todos da fato para uma dimensão, muitos-para-um, filtro em um sentido, ativos: `Fato Retenção` para `Cliente`, `Contrato`, `Pagamento`, `Serviço`, `Faixa Permanência` e `Data`, pelas chaves `sk_*`.
+- **Cinco relacionamentos detectados automaticamente foram removidos ou refeitos:**
+  - `Histórico Cliente` para `Cliente`, `Segmentos Prioritários` para `Contrato` e `Pareto Segmentos` para `Contrato`: as tabelas de resultado são soltas por decisão. Ligadas, um filtro de contrato ou de cliente as alteraria sem querer.
+  - `Pareto Segmentos` para `Segmentos Prioritários` por `clientes`: inativo, 1:1, nome de coluna coincidente. Sem sentido de negócio.
+  - `Fato Retenção` para `Cliente`: estava 1:1 e com filtro nos dois sentidos, porque com um só snapshot a fato tem uma linha por cliente. Foi refeito como muitos-para-um, que é o grão correto da fato (um cliente por snapshot), e em um só sentido, para evitar filtro circular.
+- **Consequência para os visuais:** segmentadores só filtram o que passa pela fato. As tabelas de resultado ficam fixas, e as páginas 2 e 3 avisam isso.
+
+### 13.4 Medidas: tabela `_Medidas`
+- **Decisão:** todas as medidas vivem numa tabela própria, `_Medidas`, criada como tabela calculada vazia (`{BLANK()}`), com a coluna técnica `Value` oculta. As pastas de exibição agrupam as medidas dentro dela.
+- **Alternativa:** medidas na tabela fato. **Motivo da escolha:** o analista acha tudo em um lugar (o `_` leva a tabela ao topo da lista de campos); as medidas ficam separadas dos dados e não dependem de uma tabela que pode ser recriada se a view da fato mudar.
+- **26 medidas em 7 pastas:**
+  - **Retenção:** `Clientes`, `Cancelados`, `Taxa de Churn (Clientes)`, `Taxa de Churn (Receita)`, `Média da Base (Clientes)`, `Média da Base (Receita)`.
+  - **Receita:** `Receita Mensal`, `Receita em Risco`, `% da Receita em Risco`, `Mensalidade Média Cancelados`, `Mensalidade Média Ativos`.
+  - **Perfil:** `Permanência Média (meses)`.
+  - **Geral:** `Data de Referência`, `Texto Data de Referência`, `Texto Referência Histórico`.
+  - **Segmentação:** `Qtd Segmentos Prioritários`, `Cobertura Receita Prioritária`, `Texto Regra Segmentos`.
+  - **Histórico:** `Versões Cliente Alteradas`, `Alterações Parceiro`, `Alterações Dependentes`, `Alterações Idoso`, `Qtd Alterações Histórico`.
+  - **Formatação:** `Cor Classificação Clientes`, `Cor Classificação Receita`, `Cor Situação Segmento`.
+- **Decisões de cálculo:**
+  - As taxas são razões calculadas na medida (`DIVIDE`), nunca somadas nem tiradas em média, para funcionarem em qualquer filtro (12.8). São frações, com formato `0.00%`.
+  - `Média da Base (Clientes)` usa `REMOVEFILTERS()`, para servir de linha de referência fixa; `% da Receita em Risco` usa `ALLSELECTED()`, para ser a participação dentro da seleção visível.
+  - `Permanência Média (meses)` é média, porque a medida não é aditiva (6.2).
+  - **Moeda sem símbolo:** o dataset não informa a moeda. As medidas de mensalidade e de receita usam `#,0.00`, sem "R$".
+  - As colunas das views de resultado são **pontos percentuais**, e as medidas são frações. Por isso as colunas usam `0.00"%"` e as medidas `0.00%` (13.7).
+- **Textos dinâmicos:** `Texto Regra Segmentos` monta a regra da página 3 a partir dos campos `regra_*` e `media_base_clientes` da view, de modo que o texto não fica digitado nem sai de sincronia com o SQL. `Texto Data de Referência` e `Texto Referência Histórico` alimentam os cartões de referência.
+
+### 13.5 Desenho das páginas
+- **Princípios:** tela 16:9 com cabeçalho e cartão de referência de data; as duas taxas (clientes e receita) sempre lado a lado (8.2); uma linha de rodapé com a ressalva de leitura em cada página (8.5); cor sempre acompanhada de rótulo em texto; dado simulado só na página 4, com faixa de aviso (R26); as tabelas de resultado não reagem a segmentadores.
+- **As 4 páginas:**
+
+| Página | Pergunta | Conteúdo |
+|---|---|---|
+| Visão geral | quanto estamos perdendo? | cartões (clientes, cancelados, taxa por clientes, receita em risco, taxa por receita); colunas por contrato e por faixa de permanência, com a média da base como referência; segmentadores de internet, forma de pagamento e idoso (única página que reage a segmentadores, porque lê da fato) |
+| Perfil do churn | em que perfis o churn se concentra? | matriz de `Churn por Corte` com as duas taxas e as duas classificações; barras da taxa por categoria; cartões da média por clientes e por receita |
+| Onde agir | em quais segmentos agir? | cartões (segmentos prioritários e cobertura da receita em risco); tabela dos 9 segmentos com a situação; Pareto (participação e acumulado, com a referência de 80%); caixa com a regra aplicada |
+| Histórico (simulado) | como o histórico se comporta? | faixa de aviso de dados simulados; churn por snapshot com a origem; tabela com a variação em pontos percentuais; cartão de versões alteradas e gráfico do que mudou (parceiro, dependentes, idoso) |
+
+- **Não há uma quinta página ("Sobre os dados"), por decisão do autor.** O conteúdo que ela teria (fonte do dataset, persona simulada, definição de churn, o que os dados não permitem concluir e a reconciliação com o SQL) está no README. As ressalvas de leitura aparecem no rodapé de cada página.
+- **Ressalva dita ao leitor:** os percentuais descrevem a base numa foto, e não são taxa mensal nem anual; a associação (contrato mensal, Fiber) indica onde olhar, mas não prova causa; só o primeiro snapshot é real.
+
+### 13.6 Reconciliação DAX × SQL
+Executada por consultas DAX no modelo aberto, antes e depois das correções de 13.7, com os mesmos resultados:
+
+| Verificação | DAX | Gabarito |
+|---|---|---|
+| Clientes / cancelados | 7.043 / 1.869 | 7.043 / 1.869 |
+| Taxa por clientes / por receita | 26,54% / 30,50% | 26,54% / 30,50% |
+| Receita mensal / em risco | 456.116,60 / 139.130,85 | 456.116,60 / 139.130,85 |
+| Média da base por receita | 30,50% | 30,50% |
+| 16 categorias (contrato, faixa, internet, pagamento, idoso) | clientes, cancelados e taxas iguais | tabelas de referência do roteiro |
+| Linhas das tabelas de resultado | 16, 3, 9, 9 e 285 | 16, 3, 9, 9 e 285 |
+| Dimensões | 7.043 clientes, 322 serviços, 730 datas | R14 e R46 |
+| Segmentos prioritários / cobertura | 2 / 85,42 | 2 / 85,42% |
+| Versões de cliente alteradas | 285 | 285 |
+| Mensalidade média: cancelados / ativos | 74,44 / 61,27 | ≈ 74,4 / ≈ 61,3 (8.2) |
+
+A fato filtrada por cada dimensão, por meio dos relacionamentos, devolveu os valores da tabela de referência, o que confirma que os relacionamentos propagam o filtro como esperado.
+
+### 13.7 Revisão do projeto e correções
+Revisão feita pelos arquivos do projeto (modelo e relatório). As correções de modelo foram aplicadas e reconciliadas por DAX; as de visual foram aplicadas e conferidas pelo autor no Desktop.
+
+| Item | Problema | Correção |
+|---|---|---|
+| `Texto Regra Segmentos` | `FORMAT(x, 0.00)` passa o formato como número; a medida devolvia "(19%)" em vez de "(18,58%)" (confirmado ao executar a medida) | formato como texto (`"0.00"`, `"0.0"`, `"0"`) em todos os números; resultado "18,58%" |
+| Cobertura e colunas de taxa | as views dão pontos percentuais (54,61); o formato `0.00` não mostrava "%" | `0.00"%"` em `Cobertura Receita Prioritária` e nas colunas de taxa e de participação das 4 tabelas de resultado |
+| Colunas com `0.00%` | o formato multiplica por 100: 46,97 viraria 4697,00% | `0.00"%"`; variações com sufixo `pp` (`+0,00 pp`) |
+| Medidas `Ressalva ...` (3) | duplicavam os rodapés, que são texto fixo, e poderiam sair de sincronia | removidas |
+| Moeda | "R$" só nas medidas de mensalidade média; o resto sem símbolo e o dataset não informa a moeda | `#,0.00` em todas |
+| Cartão de referência da página 4 | mostrava "Base real, foto de 31/01/2026" numa página de dados simulados | medida `Texto Referência Histórico` ("Real: 31/01/2026 · demais snapshots simulados") aplicada ao cartão |
+| Cores do desenho | as medidas `Cor ...` existiam, mas matriz e tabela não tinham formatação condicional | formatação condicional aplicada com as 3 medidas |
+| Rodapé da página 2 | "Fiber optic" no meio de textos em português; sobreposição de 4 px com o cartão da média | "Fibra óptica"; largura do rodapé ajustada |
+| Mensalidade média | "quem cancelou pagava mais" não aparecia em nenhum visual | as duas medidas (cancelados e ativos) estão no modelo, na pasta Receita, disponíveis para cartões |
+
+### 13.8 Publicação e dados: o `.pbix`
+- **Decisão:** o repositório publica, na pasta `PBI/`, o arquivo `.pbix` e o PDF do relatório, e nada mais dessa pasta. O `.gitignore` ignora o restante de `PBI/` (arquivos de trabalho do projeto PBIP, a pasta `.pbi/`, caches `.abf`).
+- **Motivo:** o `.pbix` é a entrega do dashboard e permite a quem baixa o repositório abrir o modelo, as medidas e as páginas no Power BI Desktop; o PDF mostra as páginas sem precisar abrir nada.
+- **O risco assumido:** o `.pbix` embute uma cópia dos dados importados das views, incluindo linhas por cliente (identificador do cliente, atributos e mensalidade). A licença do dataset é registrada neste projeto como "Data files © Original Authors", sem permissão explícita de redistribuição (2.5). O autor decidiu publicar mesmo assim, ciente de que isso é uma exceção à regra de não redistribuir os dados, e assume essa escolha.
+- **Medidas que reduzem o risco:**
+  - o CSV original e o `data/processed/` continuam fora do Git; o `.pbix` traz apenas o que as views entregam, e não o arquivo de origem;
+  - o README informa a fonte (Kaggle), o crédito aos autores originais e que o `.pbix` contém uma cópia dos dados;
+  - o PDF só traz agregados (nenhuma página mostra linhas por cliente);
+  - o `.pbix` pode ser removido do repositório se os detentores dos direitos solicitarem.
+- **O que o `.pbix` também contém:** o nome da instância SQL do autor nas consultas do Power Query (limitação em 11).
+- **Alternativas consideradas:** (1) não publicar o `.pbix` e entregar só o projeto PBIP, que é texto e não leva dados; (2) publicar um template `.pbit`, que não leva dados mas exige o SQL Server para atualizar. Foram descartadas porque o autor preferiu entregar o arquivo que abre direto com os dados.
+
+### 13.9 Atualização
+- O modelo está em modo Importação (12.8). O dashboard só mostra um lote novo depois de atualizar o modelo (menu Atualizar no Desktop). O pipeline atualiza as views no banco, mas não o modelo do Power BI.

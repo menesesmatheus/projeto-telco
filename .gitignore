@@ -36,7 +36,17 @@ data/processed/*
 logs/*
 !logs/.gitkeep
 
-# --- 8. Configuração do editor e arquivos do sistema
+# --- 8. Power BI (Fase 11): em PBI/ só o .pbix e o PDF do relatório são versionados.
+#     O .pbix embute uma cópia dos dados importados: é uma exceção deliberada à regra do
+#     item 5 (ver docs/decisoes.md, seção 13.8). Todo o resto de PBI/ (arquivos de trabalho
+#     do projeto PBIP, a pasta .pbi/ com o cache e a configuração local) fica de fora.
+PBI/*
+!PBI/*.pbix
+!PBI/*.pdf
+**/.pbi/
+*.abf
+
+# --- 9. Configuração do editor e arquivos do sistema
 .vscode/
 .idea/
 Thumbs.db

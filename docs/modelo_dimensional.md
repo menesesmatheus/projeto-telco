@@ -1,11 +1,11 @@
 # Modelo dimensional (Star Schema)
 
-Última atualização: 30/11/2026 (Fase 9). Decisões e justificativas em `docs/decisoes.md` (seções 6 e 9).
+Última atualização: 06/12/2026 (versão final). Decisões e justificativas em `docs/decisoes.md` (seções 6, 9, 12 e 13).
 
 ## Processo de negócio e granularidade
 
 - **Processo:** retenção de clientes (quem cancelou e quanto isso custa).
-- **Granularidade:** uma linha de `fato_retencao` é um cliente, na versão vigente, em um snapshot (data de referência). O lote real tem uma única foto; os snapshots seguintes são SIMULADOS.
+- **Granularidade:** uma linha de `fato_retencao` é um cliente, na versão vigente, em um snapshot (data de referência). O lote real tem uma única foto, atribuída a 31/01/2026; os snapshots seguintes (28/02/2026 e 31/03/2026) são **simulados**.
 
 ## Diagrama
 
@@ -58,6 +58,7 @@ erDiagram
 
 - Vigência `[data_inicio, data_fim)`. `UNIQUE (customer_id, data_inicio)` e índice único filtrado (`versao_atual = 1`).
 - Um cliente tem uma linha por versão: 1 versão se nunca mudou, 2 ou mais se algum atributo Tipo 2 mudou.
+- O Tipo 1 (`genero`) sobrescreve o valor em todas as versões do cliente.
 
 ### `dw.dim_data` (730 linhas)
 | Coluna | Tipo |
@@ -88,20 +89,51 @@ Cobre 01/01/2026 a 31/12/2027. A carga recusa um lote cuja data esteja fora do c
 | 25 a 48 meses | 25 | 48 | 3 |
 | 49 a 72 meses | 49 | 72 | 4 |
 
-A fato liga cada cliente à faixa por intervalo (`tenure BETWEEN meses_min AND meses_max`). Os cortes são uma premissa a validar com o negócio.
+A fato liga cada cliente à faixa por intervalo (`tenure BETWEEN meses_min AND meses_max`). Os cortes são uma premissa de projeto, sem validação com um stakeholder real.
 
 ## Tabelas de controle
 
 - **`stg.controle_lote`:** lote da Staging, com `data_referencia` e `simulado`.
 - **`dw.controle_carga`:** uma linha por tentativa de carga do DW (tipo `FULL`/`INCREMENTAL`, contadores, status, erro). Índice único filtrado: um `SUCESSO` por lote.
-- **`dw.controle_execucao` (Fase 9):** uma linha por execução do pipeline (modo, início, fim, status, código de saída, etapa que falhou, contagens, `run_id` do log). `stg.controle_lote` e `dw.controle_carga` têm `id_execucao` para ligar cada lote à execução que o criou.
+- **`dw.controle_execucao`:** uma linha por execução do pipeline (modo, início, fim, status, código de saída, etapa que falhou, contagens, `run_id` do log). `stg.controle_lote` e `dw.controle_carga` têm `id_execucao` para ligar cada lote à execução que o criou.
 
 ## Ordem de carga e limpeza
 
 - **Carga (por lote, em ordem cronológica):** `dim_contrato`, `dim_pagamento`, `dim_faixa_permanencia`, `dim_servico`, `dim_cliente` (SCD) e, por último, `fato_retencao`. `dim_data` é carregada uma vez, antes.
 - **Limpeza:** ordem inversa, com `DELETE` (o `TRUNCATE` é recusado em tabela referenciada por `FOREIGN KEY`).
 
-## Fora do modelo (por enquanto)
+## Camada de consumo: schema `analytics`
 
-- **Associação cliente-serviço:** `dim_servico` já responde "churn por tipo de serviço".
-- **Cliente que desaparece do snapshot:** não é tratado (pendência).
+O schema `analytics` expõe o modelo por views. O Power BI lê somente ele.
+
+| Grupo | Views | Papel |
+|---|---|---|
+| Base | `vw_base_retencao_real`, `vw_base_retencao_total` | fato e dimensões achatadas, uma linha por cliente por snapshot; a real filtra o último snapshot real, a total traz todos os lotes com sucesso |
+| Modelo estrela | `vw_fato_retencao`, `vw_dim_cliente`, `vw_dim_contrato`, `vw_dim_pagamento`, `vw_dim_servico`, `vw_dim_faixa_permanencia`, `vw_dim_data` | as tabelas deste modelo, para as medidas DAX; a fato só tem o snapshot real, e `vw_dim_cliente` só as versões que a fato referencia |
+| Resultados prontos | `vw_churn_por_corte`, `vw_segmentos_prioritarios`, `vw_pareto_segmentos`, `vw_churn_por_snapshot`, `vw_historico_cliente` | regra de negócio ou cálculo difícil em DAX (classificação, segmentos, Pareto, `LAG` entre snapshots) |
+| Auxiliar | `vw_segmentos_contrato_internet` | agregação contrato × internet lida pelas views de segmentos e Pareto |
+
+Diferenças em relação às tabelas do `dw`:
+- `vw_fato_retencao` acrescenta a coluna aditiva `receita_em_risco` (`mensalidade * churn_flag`).
+- `vw_dim_cliente` acrescenta `idoso_rotulo` ('Idoso' / 'Não Idoso').
+- As views de resultado entregam taxas em pontos percentuais (54,61, e não 0,5461).
+
+## Modelo no Power BI
+
+Seis relacionamentos, todos da fato para uma dimensão, muitos-para-um, filtro em um sentido:
+
+| Da fato (`Fato Retenção`) | Para a dimensão |
+|---|---|
+| `sk_cliente` | `Cliente[sk_cliente]` |
+| `sk_contrato` | `Contrato[sk_contrato]` |
+| `sk_pagamento` | `Pagamento[sk_pagamento]` |
+| `sk_servico` | `Serviço[sk_servico]` |
+| `sk_faixa_permanencia` | `Faixa Permanência[sk_faixa_permanencia]` |
+| `sk_data` | `Data[sk_data]` |
+
+As tabelas de resultado não têm relacionamento. As medidas ficam na tabela `_Medidas`. Detalhes em `docs/decisoes.md`, seção 13.
+
+## Escopo do modelo
+
+- **Associação cliente-serviço:** não é uma tabela à parte. `dim_servico` já responde "churn por tipo de serviço": o dataset traz os serviços como colunas, com um cliente por linha, e a fato liga cada cliente à sua combinação de serviços.
+- **Cliente que desaparece do snapshot:** a carga não encerra a vigência nem registra cancelamento. Todo cliente do dataset aparece em todos os snapshots (limitação registrada em `docs/decisoes.md`, 9.12 e 11).

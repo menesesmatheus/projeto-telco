@@ -1,10 +1,10 @@
 # Regras de qualidade dos dados
 
-Dataset: Telco Customer Churn (7.043 linhas, 21 colunas). Última atualização: 03/12/2026.
+Dataset: Telco Customer Churn (7.043 linhas, 21 colunas). Última atualização: 06/12/2026.
 
 Princípio: **a Staging preserva o dado como chegou; as regras abaixo são aplicadas na passagem Staging → DW** (ELT). Nenhum registro é descartado sem regra definida.
 
-> A coluna "Onde roda" segue o guia "Python ou SQL?" do planejamento: validar arquivo antes da carga é Python; converter tipos, padronizar e relacionar dentro do banco é SQL.
+> A coluna "Onde roda" segue o guia "Python ou SQL?" do planejamento: validar arquivo antes da carga é Python; converter tipos, padronizar e relacionar dentro do banco é SQL; calcular medidas sobre o modelo é DAX.
 
 ## 1. Regras de integridade e conteúdo
 
@@ -13,7 +13,7 @@ Princípio: **a Staging preserva o dado como chegou; as regras abaixo são aplic
 | R01 | `customerID` é único e sem espaços/variação de caixa | `customerID` | 7.043 distintos em 7.043 linhas; 0 duplicados; 0 IDs alterados por `strip().upper()` (Pandas); 7.043 distintos na Staging (SQL) | Python (validação antes da carga) + SQL (reconciliação) | Nenhum. É a chave natural do cliente |
 | R02 | `TotalCharges` vazio ⇔ `tenure = 0` | `TotalCharges`, `tenure` | 11 vazios (texto `' '`, não `NaN`); 11 com `tenure = 0`; 0 casos cruzados | Python (valida a regra) + SQL (aplica o tratamento) | `NULLIF(LTRIM(RTRIM(TotalCharges)), '')` + `TRY_CAST` → `NULL`. Não usar 0: "ainda não existe total" ≠ "pagou zero" |
 | R03 | Domínio de `Churn` é `Yes`/`No` | `Churn` | Yes = 1.869; No = 5.174 (Pandas e SQL); 0 valores fora do domínio | SQL | `CASE WHEN Churn = 'Yes' THEN 1 ELSE 0 END` |
-| R04 | Colunas categóricas só têm valores esperados | `gender`, `Contract`, `PaymentMethod`, `InternetService`, `PaperlessBilling` | `GROUP BY` em cada coluna: nenhum valor estranho. `gender`: 3.488 / 3.555; `InternetService`: 2.421 / 3.096 / 1.526; `PaperlessBilling`: 2.872 / 4.171 | SQL | Nenhum. **Limitação:** um valor novo e legítimo é inserido pela carga das dimensões; um erro de digitação também. Esta checagem precisa rodar antes da carga |
+| R04 | Colunas categóricas só têm valores esperados | `gender`, `Contract`, `PaymentMethod`, `InternetService`, `PaperlessBilling` | `GROUP BY` em cada coluna: nenhum valor estranho. `gender`: 3.488 / 3.555; `InternetService`: 2.421 / 3.096 / 1.526; `PaperlessBilling`: 2.872 / 4.171 | SQL | Nenhum. **Limitação:** um valor novo e legítimo é inserido pela carga das dimensões; um erro de digitação também. A checagem foi feita por consulta, e não é uma etapa automática antes da carga (seção 8) |
 | R05 | `SeniorCitizen` é categórica (0/1) | `SeniorCitizen` | 5.901 com 0 e 1.142 com 1; 0 valores fora de 0/1. Média = proporção (≈ 16,2%) | SQL | `TRY_CAST(... AS TINYINT)` com `CHECK (idoso IN (0, 1))` em `dim_cliente` |
 | R06 | `tenure` é inteiro entre 0 e 72 | `tenure` | 0 valores inválidos; mín. 0, máx. 72 | SQL | `TRY_CAST(... AS SMALLINT)`; `CHECK (meses_permanencia >= 0)` na fato |
 | R07 | `MonthlyCharges` é decimal positivo | `MonthlyCharges` | 0 valores inválidos; mín. 18,25, máx. 118,75 | SQL | `TRY_CAST(... AS DECIMAL(10,2))`, `NOT NULL` na fato |
@@ -22,7 +22,7 @@ Princípio: **a Staging preserva o dado como chegou; as regras abaixo são aplic
 
 | ID | Regra | Coluna(s) | Evidência | Onde roda | Tratamento |
 |---|---|---|---|---|---|
-| R08 | `No internet service` e `No phone service` não equivalem a `No` | `MultipleLines`, `OnlineSecurity`, `OnlineBackup`, `DeviceProtection`, `TechSupport`, `StreamingTV`, `StreamingMovies` | `No phone service` (682) ⇔ `PhoneService = No`; `No internet service` (1.526) ⇔ `InternetService = No` (confirmado em `OnlineSecurity` e `StreamingTV`; demais colunas de internet a confirmar) | SQL | Preservadas em `dim_servico`. Para contar recusas, filtrar `= 'No'`, nunca `<> 'Yes'` |
+| R08 | `No internet service` e `No phone service` não equivalem a `No` | `MultipleLines`, `OnlineSecurity`, `OnlineBackup`, `DeviceProtection`, `TechSupport`, `StreamingTV`, `StreamingMovies` | `No phone service` (682) ⇔ `PhoneService = No`; `No internet service` (1.526) ⇔ `InternetService = No` (confirmado em `OnlineSecurity` e `StreamingTV`; as demais colunas de internet seguem a mesma lógica, sem conferência individual) | SQL | Preservadas em `dim_servico`. Para contar recusas, filtrar `= 'No'`, nunca `<> 'Yes'` |
 | R09 | `TotalCharges` não é igual a `tenure × MonthlyCharges` | `TotalCharges`, `MonthlyCharges`, `tenure` | Mediana da diferença 0,00; 381 linhas (≈ 5,4%) divergem mais de 10%. Hipótese (sem histórico, não verificável): mudança de plano, descontos | Informativa (não rejeita registros) | Receita em risco usa `MonthlyCharges`; `TotalCharges` não estima receita perdida |
 
 ## 3. Regras de carga (pipeline)
@@ -31,7 +31,7 @@ Princípio: **a Staging preserva o dado como chegou; as regras abaixo são aplic
 |---|---|---|---|---|
 | R10 | A Staging espelha a origem: tudo `VARCHAR(50)`, sem conversão | 7.043 linhas carregadas; 11 espaços preservados (`TotalCharges = ' '`) | Python (leitura com `dtype=str`, `keep_default_na=False`) | Conversão de tipos fica para o DW |
 | R11 | Toda linha da Staging tem lote, data e arquivo de origem | `id_lote NOT NULL`, `data_carga` com `DEFAULT SYSDATETIME()`, `arquivo_origem` | SQL (estrutura) + Python (preenche lote e arquivo) | Reprocessar = descartar o lote (`DESCARTADO`) |
-| R12 | Um arquivo com lote `SUCESSO` não é recarregado | Segunda execução recusada com `ArquivoJaCarregado` (exceção própria); `controle_lote` manteve só o lote 1; o orquestrador trata como aviso e segue para o DW | Python (trava antes de abrir o lote) | **Limitação:** compara pelo nome do arquivo; mesmo nome com conteúdo novo passaria. Melhoria futura: hash (SHA-256) |
+| R12 | Um arquivo com lote `SUCESSO` não é recarregado | Segunda execução recusada com `ArquivoJaCarregado` (exceção própria); `controle_lote` manteve só o lote 1; o orquestrador trata como aviso e segue para o DW | Python (trava antes de abrir o lote) | **Limitação:** compara pelo nome do arquivo; mesmo nome com conteúdo novo passaria (a opção `--forcar` cobre o caso). Melhoria possível: hash (SHA-256) |
 | R13 | Reconciliação origem × Staging | CSV: 7.043 linhas, 1.869 Yes; Staging: 7.043 linhas, 1.869 Yes | SQL | Repetida em Staging × DW (R17) |
 
 ## 4. Regras do Data Warehouse
@@ -73,15 +73,30 @@ Consultas e views em `sql/analytics/`; decisões e justificativas em `docs/decis
 | R39 | Comparações, classificações e variações usam valores brutos; o arredondamento só ocorre no `SELECT` final | Grupo F5: variação de +1,39 pp entre os snapshots 1 e 2 (arredondar antes daria 1,38) | SQL | `CAST ... DECIMAL` apenas na saída |
 | R40 | Ranking e acumulado são determinísticos | `RANK` preserva empates; acumulado com `ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW` e desempate completo no `ORDER BY` (`contrato`, `servico_internet`). Grupo F3: Fiber optic em 1º lugar nos 3 contratos | SQL | `ROWS` e não o padrão `RANGE`, que dá o mesmo acumulado a linhas empatadas |
 | R41 | O Pareto inclui o segmento que cruza o limite | Indicador: acumulado anterior (`acumulado − participação`) menor que o limite. Grupo F3: 2 segmentos dentro do Pareto (85,42% da receita em risco), último acumulado 100,00 e os 9 segmentos iguais à tabela de referência | SQL | Comparar o acumulado da própria linha deixaria de fora o segmento que cruza os 80% |
-| R42 | A variação entre snapshots não inventa o ponto de partida, e só o primeiro snapshot é real | `LAG` sem valor padrão: `NULL` na primeira linha. Grupo F5: 26,54% (real), 27,92% e 29,08% (simulados); variação `NULL`, +1,39 e +1,16 pp | SQL | Colunas `simulado` e `origem` no resultado. A alta vem dos parâmetros da simulação e não é um achado (estende R26). Os clientes novos aumentam o denominador (7.043, 7.123, 7.183). O gabarito vale para os 3 lotes atuais e deve ser atualizado a cada novo lote |
+| R42 | A variação entre snapshots não inventa o ponto de partida, e só o primeiro snapshot é real | `LAG` sem valor padrão: `NULL` na primeira linha. Grupo F5: 26,54% (real), 27,92% e 29,08% (simulados); variação `NULL`, +1,39 e +1,16 pp | SQL | Colunas `simulado` e `origem` no resultado. A alta vem dos parâmetros da simulação e não é um achado (estende R26). Os clientes novos aumentam o denominador (7.043, 7.123, 7.183). O gabarito vale para os 3 lotes atuais; um novo lote exige atualizá-lo (`decisoes.md`, 12.10) |
 | R43 | O histórico SCD2 é verificável por `LAG` e `LEAD` | `LAG` de parceiro, dependentes e idoso não nulo em 285 linhas, uma por versão fechada; `LAG` de gênero (Tipo 1) sempre igual ao valor atual; `LEAD(data_inicio)` igual a `data_fim` em todas as versões. Grupo F5: 285 linhas em `vw_historico_cliente`, 285 versões fechadas em `dim_cliente` e nenhuma mudança vinda de lote real | SQL (`07_lag_lead.sql`, D3, e `09_validacao.sql`) | Complementa `verificar_estrutura` (R22 e R23). O número 285 muda com um novo lote simulado |
-| R44 | O Power BI lê somente o schema `analytics`, nunca `dw` nem `stg` | 13 views criadas além das 2 views base: 7 do modelo estrela (`vw_fato_retencao` e `vw_dim_*`) e 6 de resultados (5 de consumo e 1 auxiliar, `vw_segmentos_contrato_internet`) | SQL (views) | O contrato com o dashboard fica estável quando o `dw` muda. Falta conceder `SELECT` no schema ao usuário do Power BI e testar o acesso sem permissão no `dw` (ownership chaining; pendência) |
+| R44 | O Power BI lê somente o schema `analytics`, nunca `dw` nem `stg` | 13 views criadas além das 2 views base: 7 do modelo estrela (`vw_fato_retencao` e `vw_dim_*`) e 6 de resultados (5 de consumo e 1 auxiliar, `vw_segmentos_contrato_internet`) | SQL (views) | O contrato com o dashboard fica estável quando o `dw` muda. O desenho de produção é um usuário com `SELECT` só nesse schema (ownership chaining); no ambiente do projeto o Power BI conecta com a conta Windows do autor, e o acesso restrito não foi testado (seção 8) |
 | R45 | A fato do modelo estrela só tem o snapshot real, e os dados simulados chegam por views próprias, identificadas | Grupo F4: `vw_fato_retencao` com 7.043 linhas, 1.869 cancelados, receita total 456.116,60, receita em risco 139.130,85 e 11 `total_cobrado` nulos, e as mesmas linhas de `vw_base_retencao_real`; `vw_dim_cliente` sem clientes `SIM-` | SQL | Mesmo filtro de snapshot de R34, repetido em `vw_fato_retencao`; o grupo F4 acusa se os dois divergirem. A história com simulação vai por `vw_churn_por_snapshot` (coluna `origem`) e `vw_historico_cliente` (coluna `versao_simulada`) |
 | R46 | O modelo estrela exposto tem grão único e integridade referencial | Grupo F4: 0 repetições de `(sk_cliente, sk_data)`; 0 linhas da fato sem par em cada uma das 6 dimensões; `vw_dim_cliente` com 7.043 linhas e 7.043 clientes distintos; dimensões com 3, 8, 322, 4 e 730 linhas (contrato, pagamento, serviço, faixa e data) | SQL | `vw_dim_cliente` só traz as versões que a fato real referencia. As demais dimensões são cópias completas, com os mesmos nomes de coluna e de chave do `dw` |
 | R47 | As views seguem as convenções de consumo | Sem `ORDER BY` e sem `SELECT *` na lista final; coluna de ordenação exposta (`ordem_exibicao`, `posicao_pareto`); `parametros` no topo de cada view com regra; agregação contrato × internet em uma view só (`vw_segmentos_contrato_internet`), lida pelas views dos Blocos B e C | SQL | `CREATE OR ALTER` reexecutável, com `GO` entre as views. Mudar um limite exige recriar a view |
-| R48 | As views entregues têm validação permanente contra o gabarito | `09_validacao.sql`: grupos F0 a F5, todas as verificações `OK`, 0 divergências | SQL | Rodar de novo após qualquer mudança em view ou novo lote. É o único arquivo da fase com números fixos. O grupo F5 depende dos 3 lotes atuais |
+| R48 | As views entregues têm validação permanente contra o gabarito | `09_validacao.sql`: grupos F0 a F5, todas as verificações `OK`, 0 divergências | SQL | Rodar de novo após qualquer mudança em view ou novo lote. É o único arquivo da fase com números fixos. O grupo F5 depende dos 3 lotes atuais (sem `--simulacao`, ele mostra `DIVERGE`) |
 
-## 6. Armadilhas do `NULL` e do SQL analítico
+## 6. Regras do modelo semântico e do dashboard (Fase 11)
+
+Entrega em `PBI/` (`.pbix` e PDF); decisões e justificativas em `docs/decisoes.md`, seção 13. A verificação do modelo foi feita por consultas DAX no modelo aberto, por meio de um MCP de modelagem do Power BI. O MCP não enxerga páginas e visuais: as regras que dependem deles foram aplicadas e conferidas pelo autor no Desktop.
+
+| ID | Regra | Evidência | Onde roda | Tratamento |
+|---|---|---|---|---|
+| R49 | O modelo semântico importa somente views do schema `analytics` | 12 tabelas importadas (7 do modelo estrela e 5 de resultados). `vw_segmentos_contrato_internet` (auxiliar) não foi importada. Fora do SQL, só `_Medidas` e a tabela auxiliar `Atributos Histórico` | Power BI (modo Importação) | Tabelas renomeadas (`Fato Retenção`, `Cliente`, `Contrato` etc.), porque `analytics vw_...` é ilegível em DAX. Rótulos em português em colunas calculadas, mantendo o valor original na coluna de origem |
+| R50 | O modelo tem 6 relacionamentos, todos da fato para uma dimensão, muitos-para-um, filtro em um sentido e ativos. As tabelas de resultado não têm relacionamento | O Desktop detectou 10 relacionamentos sozinho: 4 foram removidos (as tabelas de resultado ligadas a `Cliente` e `Contrato`, e `Pareto Segmentos` a `Segmentos Prioritários`) e o da fato com `Cliente`, que estava 1:1 e nos dois sentidos, foi refeito. A fato filtrada por cada dimensão devolveu os valores da tabela de referência | Power BI (verificado por DAX) | Revisar sempre os relacionamentos que o Desktop detecta sozinho: ele os infere pelo nome da coluna e pela cardinalidade. Relacionamento criado fora do Desktop precisa de um `Calculate` para ser usado |
+| R51 | As medidas DAX reconciliam com o SQL | Clientes 7.043; cancelados 1.869; taxa por clientes 26,54%; taxa por receita 30,50%; receita mensal 456.116,60; receita em risco 139.130,85; as 16 categorias iguais às tabelas de referência; linhas das tabelas de resultado 16, 3, 9, 9 e 285; 2 segmentos prioritários e cobertura de 85,42; 285 versões alteradas; mensalidade média 74,44 (cancelados) e 61,27 (ativos). Os mesmos resultados antes e depois das correções da revisão | DAX | Compara-se até os centavos: o Desktop importa os valores monetários como ponto flutuante, não como decimal fixo (mesma lógica de R20) |
+| R52 | Todas as medidas vivem na tabela `_Medidas`, em pastas de exibição; os números da fato não somam sozinhos | 26 medidas em 7 pastas (Retenção, Receita, Perfil, Geral, Segmentação, Histórico, Formatação); colunas numéricas da fato sem soma automática; chaves `sk_*` ocultas | Power BI | O analista usa as medidas, e as taxas são razões calculadas em cada filtro (nunca somadas nem tiradas em média). `Permanência Média` é média, porque a medida não é aditiva |
+| R53 | As taxas das views de resultado estão em pontos percentuais, e as medidas DAX em fração: cada uma tem o seu formato | Colunas das views (54,61): `0.00"%"`; variações: `+0.00" pp"`; medidas (0,5461): `0.00%`. A revisão achou colunas com `0.00%` que mostrariam 4697,00%, e o cartão de cobertura sem o símbolo; ambos corrigidos | Power BI (formatos de coluna e de medida) | O formato `0.00%` multiplica por 100 e só serve para fração. Um visual com formato próprio sobrescreve o do modelo |
+| R54 | Texto dinâmico é montado a partir dos parâmetros das views, com `FORMAT` recebendo o formato como texto | `Texto Regra Segmentos` devolvia "(19%)" ao usar `FORMAT(x, 0.00)`; com `"0.00"` devolve "(18,58%)" (resultado conferido ao executar a medida antes e depois) | DAX | O texto não fica digitado, então acompanha os campos `regra_*` e `media_base_clientes` da view. O separador decimal segue o idioma do Power BI |
+| R55 | Dado simulado é identificado no relatório | Página 4 com faixa de aviso de simulação; coluna `origem` ('Real' / 'SIMULADO') em `Churn por Snapshot`; cartão de referência da página 4 com `Texto Referência Histórico` ("Real: 31/01/2026 · demais snapshots simulados"); as páginas 1 a 3 leem só o snapshot real | Power BI (estende R26 e R45) | A página 4 nunca mostra "Base real" sem a ressalva de simulação |
+| R56 | A publicação do Power BI se limita ao `.pbix` e ao PDF, e o `.pbix` embute uma cópia dos dados | `.gitignore`: em `PBI/` só o `.pbix` e o PDF são versionados; `.pbi/` e `.abf` ficam de fora. O `.pbix` contém linhas por cliente importadas das views. Licença registrada no projeto: "Data files © Original Authors", sem permissão explícita de redistribuição (`decisoes.md`, 2.5). O PDF só traz agregados | Git | Exceção deliberada à regra de não redistribuir dados, decidida pelo autor (`decisoes.md`, 13.8). O CSV e `data/processed/` continuam fora do Git; o README credita a fonte e informa que o `.pbix` contém uma cópia dos dados; o arquivo pode ser removido se os detentores dos direitos solicitarem |
+
+## 7. Armadilhas do `NULL`, do SQL analítico e do Power BI
 
 - `COUNT(*)` conta linhas (7.043); `COUNT(total_cobrado)` ignora os `NULL` (7.032).
 - Filtrar nulos exige `IS NULL`; `= NULL` nunca é verdadeiro.
@@ -97,11 +112,23 @@ Consultas e views em `sql/analytics/`; decisões e justificativas em `docs/decis
 - `CREATE VIEW` precisa ser a primeira instrução do lote: separar as views com `GO`. Uma view que lê de outra só pode ser criada depois dela.
 - `SELECT *` na lista final de uma view congela as colunas do momento da criação.
 - Em `09_validacao.sql`, a tabela temporária `#validacao` vive na sessão: executar o script inteiro de uma vez.
+- No DAX, o segundo argumento de `FORMAT` é um texto: `FORMAT(x, 0.00)` vira o formato "0" e arredonda para inteiro.
+- O formato `0.00%` multiplica por 100. Para um valor que já está em pontos percentuais (54,61), usar `0.00"%"`.
+- Tabelas sem relacionamento não respondem a segmentadores: o visual mostra a base inteira, e a página precisa avisar.
+- O Desktop cria relacionamentos automáticos a partir do nome da coluna e da cardinalidade; com uma linha por cliente, ele propõe 1:1 e nos dois sentidos. Revisar um a um.
+- O Power BI importa `DECIMAL` do SQL como ponto flutuante: comparar até os centavos, e não por igualdade exata.
+- Um `.pbix` (e o `cache.abf` de um projeto PBIP) contém os dados importados: tratá-lo como um arquivo de dados.
 
-## 7. Pendências
+## 8. Limitações conhecidas
 
-- [ ] Confirmar o padrão "No internet service" nas 6 colunas de internet (R08).
-- [ ] Revisar a quarta checagem de `validar_preparo`: ela compara contagens (11 e 11); a regra R02 exige comparar linha a linha.
-- [ ] Implementar a validação de domínio (R04) em `src/validation/` para rodar antes da carga.
-- [ ] Conceder `SELECT` no schema `analytics` ao usuário do Power BI e testar o acesso sem permissão no `dw` (R44).
-- [ ] Atualizar o grupo F5 de `09_validacao.sql` e as regras R42 e R43 a cada novo lote simulado (R48).
+Fronteiras do que as regras acima garantem. A lista completa, com o contexto de cada item, está em `docs/decisoes.md`, seção 11.
+
+- **R04:** a validação de domínio das colunas categóricas foi feita por consulta e não roda automaticamente antes da carga. Um valor novo e legítimo, ou um erro de digitação, entraria nas dimensões.
+- **R08:** o padrão "No internet service" foi confirmado em `OnlineSecurity` e `StreamingTV`; nas demais colunas de internet vale a mesma lógica, sem conferência individual.
+- **R02:** a checagem de `validar_preparo` compara contagens (11 e 11); a regra, no sentido estrito, pede comparação linha a linha. Os testes da simulação (R33) conferem a regra em cada snapshot.
+- **R12:** a trava de reexecução compara o nome do arquivo, e não o conteúdo.
+- **R23 e R25:** cliente que desaparece de um snapshot não é tratado (a vigência não é encerrada).
+- **R26, R42 e R43:** os snapshots simulados demonstram a técnica; os valores 27,92%, 29,08% e 285 vêm dos parâmetros da simulação e mudam se um lote for acrescentado.
+- **R44:** o acesso restrito ao schema `analytics` não foi testado com um usuário de teste.
+- **R51:** reconciliação até os centavos, porque os valores monetários são importados como ponto flutuante.
+- **R56:** o `.pbix` publicado contém dados do dataset e o nome da instância SQL do autor nas consultas do Power Query.
